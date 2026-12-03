@@ -55,6 +55,7 @@ S = {
     teleportKitsune = false,
     buddhaPull      = false,
     autoRaid        = false,
+    raidInstaKillLastTwo = false,
     autoMastery     = false,
     customPull      = false,
     voidPull        = false,
@@ -87,6 +88,13 @@ S = {
     customPullX    = 0,
     customPullY    = -10,
     customPullZ    = 0,
+    pullRange      = 200,
+    useVelocityPull = false,
+    pullEaseEnabled = true,
+    pullMaxSpeed   = 100,
+    pullMinSpeed   = 45,
+    pullSlowDist   = 60,
+    pullSpeed      = 70,
     boatFlySpeed   = 5,
     FARM_SPEED     = 320,
     CHEST_SPEED    = 320,
@@ -138,6 +146,63 @@ S = {
     raidMoveGeneration = 0,
     lastRaidIslandCount = 0,
 }
+
+RAID_INSTA_FROM = 4
+
+RAID_INSTA_HEALTH_OFF = nil
+do
+    local function httpGet(url)
+        local ok, body = pcall(function() return game:HttpGet(url) end)
+        if ok and type(body) == "string" and #body > 0 then return body end
+        return nil
+    end
+
+    local function readCache(name)
+        local ok, data = pcall(readfile, name)
+        if ok and type(data) == "string" then return data end
+        return nil
+    end
+
+    local function writeCache(name, data)
+        pcall(writefile, name, data)
+    end
+
+    local function loadOffsets()
+        local ver = httpGet("https://offsets.imtheo.lol/roblox/version")
+        if ver then ver = ver:gsub("%s+$", "") end
+
+        local body
+        if ver then
+            if readCache("matcha_offsets.version") == ver then
+                body = readCache("matcha_offsets.json")
+            end
+        else
+            body = readCache("matcha_offsets.json")
+        end
+
+        if not body then
+            body = httpGet("https://offsets.imtheo.lol/offsets.json")
+            if body and ver then
+                writeCache("matcha_offsets.json", body)
+                writeCache("matcha_offsets.version", ver)
+            end
+        end
+
+        if not body then return nil end
+
+        local ok, data = pcall(function()
+            return game:GetService("HttpService"):JSONDecode(body)
+        end)
+        if ok and type(data) == "table" then return data end
+        return nil
+    end
+
+    local data = loadOffsets()
+    if data and type(data["Offsets"]) == "table" and type(data["Offsets"]["Humanoid"]) == "table" then
+        local h = data["Offsets"]["Humanoid"]["Health"]
+        if type(h) == "number" and h > 0 then RAID_INSTA_HEALTH_OFF = h end
+    end
+end
 
 local flySeat=nil
 local flyHoldPos=nil
@@ -1335,6 +1400,152 @@ do
             task.wait()
         end
     end)
+
+    local function combatGetRemote(toolName)
+        local characters=game.Workspace:FindFirstChild("Characters")
+        local character=characters and characters:FindFirstChild(LocalPlayer.Name)
+        if not character then character=LocalPlayer.Character end
+        local tool=character and character:FindFirstChild(toolName)
+        return tool and tool:FindFirstChild("LeftClickRemote")
+    end
+
+    local function combatFindClosestTarget(playerRoot,range,includePlayers)
+        local closestModel=nil
+        local closestRoot=nil
+        local closestDistanceSquared=range*range
+        local origin=playerRoot.Position
+
+        local function addTarget(model)
+            if not model or model==LocalPlayer.Character or not magnetIsAlive(model) then return end
+            local root=magnetGetRoot(model)
+            if not root then return end
+            local distanceSquared=magnetDistanceSquared(origin,root.Position)
+            if distanceSquared<closestDistanceSquared then
+                closestModel=model
+                closestRoot=root
+                closestDistanceSquared=distanceSquared
+            end
+        end
+
+        local enemies=game.Workspace:FindFirstChild("Enemies")
+        if enemies then
+            for _,enemy in pairs(enemies:GetChildren()) do
+                addTarget(enemy)
+            end
+        end
+
+        if includePlayers then
+            for _,player in pairs(Players:GetChildren()) do
+                if player~=LocalPlayer then addTarget(player.Character) end
+            end
+        end
+
+        return closestModel,closestRoot
+    end
+
+    local HellfireSettings={enabled=false,targetPlayers=true,range=100,attackNumber=1,delay=0.10}
+    misc2Tab:AddSection("Hellfire Gas Aura",{Column=2})
+    misc2Tab:AddToggle("hellfire_gas_aura",{
+        Text="Hellfire Gas Aura",
+        Description="Fires Hellfire Gas at the closest enemy or player in range",
+        Default=false,Keybind=true,Column=2,
+        Callback=function(value)
+            HellfireSettings.enabled=value
+            notify(value and "Hellfire Gas Aura ON!" or "Hellfire Gas Aura OFF!","laced.club",2)
+        end
+    })
+    misc2Tab:AddToggle("hellfire_target_players",{
+        Text="Target Players",Description="Include players in the closest-target search",
+        Default=true,Column=2,
+        Callback=function(value) HellfireSettings.targetPlayers=value end
+    })
+    misc2Tab:AddSlider("hellfire_target_range",{
+        Text="Target Range",Description="Maximum distance for the closest Hellfire target",
+        Min=10,Max=2000,Step=10,Integer=true,Default=100,Column=2,
+        Callback=function(value) HellfireSettings.range=math.max(10,tonumber(value) or 100) end
+    })
+    misc2Tab:AddSlider("hellfire_attack_number",{
+        Text="Attack Number",Description="Hellfire Gas attack number",
+        Min=1,Max=5,Step=1,Integer=true,Default=1,Column=2,
+        Callback=function(value) HellfireSettings.attackNumber=math.max(1,math.min(5,math.floor(tonumber(value) or 1))) end
+    })
+    misc2Tab:AddSlider("hellfire_m1_delay",{
+        Text="Wait Between Shots",Description="Seconds between Hellfire shots",
+        Min=0.01,Max=2,Step=0.01,Integer=false,Default=0.10,Column=2,
+        Callback=function(value) HellfireSettings.delay=math.max(0.01,tonumber(value) or 0.10) end
+    })
+
+    task.spawn(function()
+        local lastShot=0
+        while true do
+            if HellfireSettings.enabled then
+                local playerRoot=magnetGetRoot(LocalPlayer.Character)
+                local now=os.clock()
+                if playerRoot and now-lastShot>=HellfireSettings.delay then
+                    local targetModel,targetRoot=combatFindClosestTarget(playerRoot,HellfireSettings.range,HellfireSettings.targetPlayers)
+                    local remote=combatGetRemote("Hellfire (Gas)-Hellfire (Gas)")
+                    if targetModel and targetRoot and remote then
+                        local direction=magnetDirectionTo(playerRoot.Position,targetRoot.Position)
+                        pcall(function() remote:FireServer(direction,HellfireSettings.attackNumber) end)
+                        lastShot=now
+                    end
+                end
+            end
+            task.wait()
+        end
+    end)
+
+    local DragonSettings={enabled=false,targetPlayers=true,range=100,attackNumber=1,delay=0.10}
+    misc2Tab:AddSection("Dragon Aura",{Column=2})
+    misc2Tab:AddToggle("dragon_aura",{
+        Text="Dragon Aura",
+        Description="Fires Dragon at the closest enemy or player in range",
+        Default=false,Keybind=true,Column=2,
+        Callback=function(value)
+            DragonSettings.enabled=value
+            notify(value and "Dragon Aura ON!" or "Dragon Aura OFF!","laced.club",2)
+        end
+    })
+    misc2Tab:AddToggle("dragon_target_players",{
+        Text="Target Players",Description="Include players in the closest-target search",
+        Default=true,Column=2,
+        Callback=function(value) DragonSettings.targetPlayers=value end
+    })
+    misc2Tab:AddSlider("dragon_target_range",{
+        Text="Target Range",Description="Maximum distance for the closest Dragon target",
+        Min=10,Max=2000,Step=10,Integer=true,Default=100,Column=2,
+        Callback=function(value) DragonSettings.range=math.max(10,tonumber(value) or 100) end
+    })
+    misc2Tab:AddSlider("dragon_attack_number",{
+        Text="Attack Number",Description="Dragon attack number",
+        Min=1,Max=5,Step=1,Integer=true,Default=1,Column=2,
+        Callback=function(value) DragonSettings.attackNumber=math.max(1,math.min(5,math.floor(tonumber(value) or 1))) end
+    })
+    misc2Tab:AddSlider("dragon_m1_delay",{
+        Text="Wait Between Shots",Description="Seconds between Dragon shots",
+        Min=0.01,Max=2,Step=0.01,Integer=false,Default=0.10,Column=2,
+        Callback=function(value) DragonSettings.delay=math.max(0.01,tonumber(value) or 0.10) end
+    })
+
+    task.spawn(function()
+        local lastShot=0
+        while true do
+            if DragonSettings.enabled then
+                local playerRoot=magnetGetRoot(LocalPlayer.Character)
+                local now=os.clock()
+                if playerRoot and now-lastShot>=DragonSettings.delay then
+                    local targetModel,targetRoot=combatFindClosestTarget(playerRoot,DragonSettings.range,DragonSettings.targetPlayers)
+                    local remote=combatGetRemote("Dragon-Dragon")
+                    if targetModel and targetRoot and remote then
+                        local direction=magnetDirectionTo(playerRoot.Position,targetRoot.Position)
+                        pcall(function() remote:FireServer(direction,DragonSettings.attackNumber) end)
+                        lastShot=now
+                    end
+                end
+            end
+            task.wait()
+        end
+    end)
 end
 
 misc2Tab:AddSection("Teams (matcha pro)",{Column=1})
@@ -1576,11 +1787,11 @@ mainTab:AddToggle("auto_farm_level", {
     end
 })
 
-otherTab:AddSection("Custom NPC Offset", { Column = 2 })
+otherTab:AddSection("Custom NPC Offset", { Column = 1 })
 
 otherTab:AddToggle("custom_offset", {
     Text="Custom NPC Offset", Description="Use custom XYZ offset when positioning on NPCs",
-    Default=false, Column=2,
+    Default=false, Column=1,
     Callback=function(v)
         S.customOffset=v
         notify(v and "Custom Offset ON!" or "Custom Offset OFF!","laced.club",2)
@@ -1589,19 +1800,19 @@ otherTab:AddToggle("custom_offset", {
 
 otherTab:AddSlider("offset_x", {
     Text="Offset X", Description="X offset from enemy position",
-    Min=-100, Max=100, Default=0, Decimals=1, Column=2,
+    Min=-100, Max=100, Default=0, Decimals=1, Column=1,
     Callback=function(v) S.customOffsetX=v end
 })
 
 otherTab:AddSlider("offset_y", {
     Text="Offset Y", Description="Y offset from enemy position",
-    Min=-100, Max=100, Default=23, Decimals=1, Column=2,
+    Min=-100, Max=100, Default=23, Decimals=1, Column=1,
     Callback=function(v) S.customOffsetY=v end
 })
 
 otherTab:AddSlider("offset_z", {
     Text="Offset Z", Description="Z offset from enemy position",
-    Min=-100, Max=100, Default=0, Decimals=1, Column=2,
+    Min=-100, Max=100, Default=0, Decimals=1, Column=1,
     Callback=function(v) S.customOffsetZ=v end
 })
 
@@ -1783,6 +1994,86 @@ miscTab:AddToggle("teleport_kitsune", {
 })
 
 miscTab:AddSection("Sea", { Column = 2 })
+
+local clearSeaWeatherEnabled=false
+local clearSeaWeatherRunning=false
+local clearSeaWeatherMemorySeen={}
+
+local function clearSeaWeather()
+    local lighting=game:GetService("Lighting")
+
+    local function memoryWriteOnce(kind,object,offset,value,key)
+        if not object then return end
+        local ok,address=pcall(function() return object.Address end)
+        if not ok or type(address)~="number" or address<=4096 then return end
+        local memoryKey=tostring(address)..":"..tostring(offset)..":"..tostring(key or kind)
+        if clearSeaWeatherMemorySeen[memoryKey] then return end
+        clearSeaWeatherMemorySeen[memoryKey]=true
+        pcall(function() memory_write(kind,address+offset,value) end)
+    end
+
+    memoryWriteOnce("float",lighting,0x114,100000,"FogEnd")
+    memoryWriteOnce("float",lighting,0x118,0,"FogStart")
+
+    pcall(function() lighting.BaseAtmosphere:Destroy() end)
+
+    for _,name in ipairs({"LightingLayers","SeaTerrorCC","FantasySky"}) do
+        local object=lighting:FindFirstChild(name)
+        if object then
+            pcall(function() object:Destroy() end)
+        end
+    end
+
+    pcall(function() lighting.FogEnd=100000 end)
+
+    local ok,children=pcall(function() return lighting:GetChildren() end)
+    if ok and children then
+        for _,object in ipairs(children) do
+            local className=""
+            pcall(function() className=object.ClassName end)
+
+            if className=="Atmosphere" then
+                memoryWriteOnce("float",object,0xb8,0,"Density")
+                memoryWriteOnce("float",object,0xbc,0,"Glare")
+                memoryWriteOnce("float",object,0xc0,0,"Haze")
+                pcall(function()
+                    object.Density=0
+                    object.Glare=0
+                    object.Haze=0
+                end)
+            elseif className=="BloomEffect" or className=="BlurEffect"
+                or className=="ColorCorrectionEffect" or className=="ColorGradingEffect"
+                or className=="DepthOfFieldEffect" or className=="SunRaysEffect" then
+                memoryWriteOnce("byte",object,0x98,0,"Enabled")
+                pcall(function() object.Enabled=false end)
+            end
+        end
+    end
+end
+
+miscTab:AddToggle("clear_sea_weather",{
+    Text="Clear Sea Weather",
+    Description="Removes Sea Terror fog and weather effects locally",
+    Default=false,
+    Column=2,
+    Callback=function(value)
+        clearSeaWeatherEnabled=value
+        if value then
+            clearSeaWeather()
+            if not clearSeaWeatherRunning then
+                clearSeaWeatherRunning=true
+                task.spawn(function()
+                    while clearSeaWeatherEnabled do
+                        clearSeaWeather()
+                        task.wait(0.5)
+                    end
+                    clearSeaWeatherRunning=false
+                end)
+            end
+        end
+        notify(value and "Sea Weather Clear ON!" or "Sea Weather Clear OFF!","laced.club",2)
+    end
+})
 
 local boatSeatOptions={"No boats found"}
 local boatSeatByLabel={}
@@ -2073,6 +2364,15 @@ mainTab:AddToggle("auto_raid", {
     end
 })
 
+mainTab:AddToggle("raid_insta_last2", {
+    Text="Insta Kill Last 2 Islands", Description="Sets enemy health to 0 on the last 2 raid islands",
+    Default=false, Column=2,
+    Callback=function(v)
+        S.raidInstaKillLastTwo=v
+        notify(v and "Insta Kill Last 2 Islands ON!" or "Insta Kill Last 2 Islands OFF!","laced.club",2)
+    end
+})
+
 mainTab:AddToggle("auto_mastery", {
     Text="Auto Mastery", Description="Goto ChocolateIsland And use buddha transformation",
     Default=false, Keybind=true, Column=2,
@@ -2104,8 +2404,50 @@ otherTab:AddSlider("custom_pull_y", {
 
 otherTab:AddSlider("custom_pull_z", {
     Text="Pull Z Offset", Description="Z offset from your position",
-    Min=-100, Max=100, Step=1, Default=0, Integer=true, Column=1,
+    Min=-100, Max=100, Step=1, Default=0, Integer=true, Column=2,
     Callback=function(v) S.customPullZ=v end
+})
+
+otherTab:AddSlider("pull_range_slider", {
+    Text="Pull Distance Max", Description="Max studs away an enemy can be to get pulled",
+    Min=0, Max=1000, Step=10, Default=200, Integer=true, Column=2,
+    Callback=function(v) S.pullRange = math.max(0, tonumber(v) or 200) end
+})
+
+otherTab:AddToggle("use_velocity_pull", {
+    Text="Use Velocity Pull", Description="Pull enemies with velocity instead of teleporting them",
+    Default=false, Column=2,
+    Callback=function(v) S.useVelocityPull = v; notify(v and "Velocity Pull ON!" or "Velocity Pull OFF (CFrame teleport)","laced.club",2) end
+})
+
+otherTab:AddToggle("pull_ease_enabled", {
+    Text="Enable Ease", Description="When on, speed slows down as enemy gets closer to target point",
+    Default=true, Column=2,
+    Callback=function(v) S.pullEaseEnabled = v end
+})
+
+otherTab:AddSlider("pull_speed_slider", {
+    Text="Pull Speed", Description="Constant speed used when Ease is disabled",
+    Min=10, Max=200, Step=5, Default=S.pullSpeed, Integer=true, Column=2,
+    Callback=function(v) S.pullSpeed = math.max(10, tonumber(v) or 70) end
+})
+
+otherTab:AddSlider("pull_max_speed", {
+    Text="Pull Max Speed", Description="Max speed when far from target (Ease ON)",
+    Min=10, Max=300, Step=5, Default=S.pullMaxSpeed, Integer=true, Column=2,
+    Callback=function(v) S.pullMaxSpeed = math.max(10, tonumber(v) or 100) end
+})
+
+otherTab:AddSlider("pull_min_speed", {
+    Text="Pull Min Speed", Description="Slowest speed when near target (Ease ON)",
+    Min=10, Max=200, Step=5, Default=S.pullMinSpeed, Integer=true, Column=2,
+    Callback=function(v) S.pullMinSpeed = math.max(10, tonumber(v) or 45) end
+})
+
+otherTab:AddSlider("pull_slow_dist", {
+    Text="Pull Slow Distance", Description="Studs within which speed starts easing down (Ease ON)",
+    Min=10, Max=500, Step=5, Default=S.pullSlowDist, Integer=true, Column=2,
+    Callback=function(v) S.pullSlowDist = math.max(10, tonumber(v) or 60) end
 })
 
 otherTab:AddSection("Tween Settings", { Column = 1 })
@@ -4746,18 +5088,27 @@ end)
 local function doPullLoop(flag, getPoint)
     task.spawn(function()
         while true do
-            if flag() then
+            if flag() and not S.useVelocityPull then
                 local char=LocalPlayer.Character
                 local myHrp=char and char:FindFirstChild("HumanoidRootPart")
                 if myHrp then
                     local pullPoint=getPoint(myHrp)
+                    local myPos = myHrp.Position
                     local folder=game.Workspace:FindFirstChild("Enemies")
                     if folder then
                         for _, model in pairs(folder:GetChildren()) do
                             if model:IsA("Model") then
                                 task.spawn(function()
                                     local hrp=model:FindFirstChild("HumanoidRootPart")
-                                    if hrp then hrp.CanCollide=false; hrp.Position=pullPoint end
+                                    if hrp then
+                                        local enemyPos = hrp.Position
+                                        local dx = enemyPos.X - myPos.X
+                                        local dy = enemyPos.Y - myPos.Y
+                                        local dz = enemyPos.Z - myPos.Z
+                                        local distance = math.sqrt(dx*dx + dy*dy + dz*dz)
+                                        if distance > S.pullRange then return end
+                                        hrp.CanCollide=false; hrp.Position=pullPoint
+                                    end
                                 end)
                             end
                         end
@@ -4772,6 +5123,65 @@ end
 doPullLoop(function() return S.pullEnemies end,  function(h) return Vector3.new(h.Position.X, h.Position.Y-10, h.Position.Z) end)
 doPullLoop(function() return S.buddhaPull end,   function(h) return Vector3.new(h.Position.X+37, h.Position.Y-3, h.Position.Z) end)
 doPullLoop(function() return S.customPull end,   function(h) return Vector3.new(h.Position.X+S.customPullX, h.Position.Y+S.customPullY, h.Position.Z+S.customPullZ) end)
+
+-- Velocity pull (eases speed: fast far away, slows to MIN_SPEED near target)
+local function getPullSpeed(distance)
+    if not S.pullEaseEnabled then
+        return S.pullSpeed
+    end
+    local t = math.clamp(distance / S.pullSlowDist, 0, 1)
+    return S.pullMinSpeed + (S.pullMaxSpeed - S.pullMinSpeed) * t
+end
+
+local function velocityPullTo(targetPos, myPos)
+    local folder = game.Workspace:FindFirstChild("Enemies")
+    if not folder then return end
+    for _, model in pairs(folder:GetChildren()) do
+        if model:IsA("Model") then
+            task.spawn(function()
+                local hrp = model:FindFirstChild("HumanoidRootPart")
+                if not hrp then return end
+                local enemyPos = hrp.Position
+                local dx = enemyPos.X - myPos.X
+                local dy = enemyPos.Y - myPos.Y
+                local dz = enemyPos.Z - myPos.Z
+                local distance = math.sqrt(dx*dx + dy*dy + dz*dz)
+                if distance > S.pullRange then return end
+                local toPull = targetPos - enemyPos
+                local len = math.sqrt(toPull.X*toPull.X + toPull.Y*toPull.Y + toPull.Z*toPull.Z)
+                if len < 0.001 then return end
+                local dir = Vector3.new(toPull.X/len, toPull.Y/len, toPull.Z/len)
+                local speed = getPullSpeed(distance)
+                pcall(function()
+                    hrp.CanCollide = false
+                    hrp.Velocity = dir * speed
+                    hrp.AssemblyLinearVelocity = dir * speed
+                end)
+            end)
+        end
+    end
+end
+
+task.spawn(function()
+    while true do
+        task.wait(0.01)
+        if not S.useVelocityPull then continue end
+        local char = LocalPlayer.Character
+        local myHrp = char and char:FindFirstChild("HumanoidRootPart")
+        if myHrp then
+            local myPos = myHrp.Position
+            if S.pullEnemies then
+                velocityPullTo(Vector3.new(myPos.X, myPos.Y - 10, myPos.Z), myPos)
+            end
+            if S.buddhaPull then
+                velocityPullTo(Vector3.new(myPos.X + 37, myPos.Y - 3, myPos.Z), myPos)
+            end
+            if S.customPull then
+                velocityPullTo(Vector3.new(myPos.X + S.customPullX, myPos.Y + S.customPullY, myPos.Z + S.customPullZ), myPos)
+            end
+        end
+    end
+end)
 
 task.spawn(function()
     while true do
@@ -5157,6 +5567,41 @@ end)
 
 task.spawn(function()
     while true do
+        task.wait()
+        if S.autoRaid and S.raidInstaKillLastTwo and S.raidDetected
+            and not S.raidTweenActive and S.raidLastIslandNum >= RAID_INSTA_FROM
+            and RAID_INSTA_HEALTH_OFF then
+            local char=LocalPlayer.Character
+            local hrp=char and char:FindFirstChild("HumanoidRootPart")
+            if hrp then
+                local myPos=hrp.Position
+                local folder=game.Workspace:FindFirstChild("Enemies")
+                if folder then
+                    for _,model in pairs(folder:GetChildren()) do
+                        if model:IsA("Model") and isAlive(model) then
+                            local root=model:FindFirstChild("HumanoidRootPart") or model:FindFirstChildOfClass("BasePart")
+                            local hum=model:FindFirstChildOfClass("Humanoid")
+                            if root and hum then
+                                local dx=root.Position.X-myPos.X
+                                local dy=root.Position.Y-myPos.Y
+                                local dz=root.Position.Z-myPos.Z
+                                if math.sqrt(dx*dx+dy*dy+dz*dz)<=1000 then
+                                    local okAddr,addr=pcall(function() return hum.Address end)
+                                    if okAddr and type(addr)=="number" and addr>4096 then
+                                        pcall(memory_write,"float",addr+RAID_INSTA_HEALTH_OFF,0)
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+end)
+
+task.spawn(function()
+    while true do
         if S.voidPull then
             local char=LocalPlayer.Character
             local hrp=char and char:FindFirstChild("HumanoidRootPart")
@@ -5293,9 +5738,13 @@ do
         enabled       = false,
         maxDist       = 100,
         minDist       = 1,
+        maxTargets    = 8,
+        partsPerTarget = 3,
+        maxHits       = 32,
         sessionId     = "32501259",
         targetCount   = 0,
         firstName     = "None",
+        instaKill     = false,
         regAtk        = nil,
         regHit        = nil,
     }
@@ -5310,18 +5759,31 @@ do
         return aura.regAtk ~= nil and aura.regHit ~= nil
     end
 
-    local function aura_getTargetPart(enemy)
+    local function aura_getTargetParts(enemy)
         if not enemy or not enemy.Parent then return nil end
-        local p = enemy:FindFirstChild("LeftLowerLeg")
-        if p and p:IsA("BasePart") then return p end
-        p = enemy:FindFirstChild("Head")
-        if p and p:IsA("BasePart") then return p end
-        p = enemy:FindFirstChild("HumanoidRootPart")
-        if p and p:IsA("BasePart") then return p end
-        for _, c in ipairs(enemy:GetChildren()) do
-            if c:IsA("BasePart") then return c end
+        local names = {
+            "LeftFoot", "RightLowerLeg", "LeftHand", "RightHand",
+            "Head", "HumanoidRootPart", "UpperTorso", "LowerTorso"
+        }
+        local parts = {}
+        local used = {}
+        for _, name in ipairs(names) do
+            local p = enemy:FindFirstChild(name)
+            if p and p:IsA("BasePart") and not used[p] then
+                used[p] = true
+                table.insert(parts, p)
+                if #parts >= aura.partsPerTarget then break end
+            end
         end
-        return nil
+        if #parts == 0 then
+            for _, c in ipairs(enemy:GetChildren()) do
+                if c:IsA("BasePart") then
+                    table.insert(parts, c)
+                    break
+                end
+            end
+        end
+        return #parts > 0 and parts or nil
     end
 
     local function aura_getEnemies()
@@ -5337,7 +5799,8 @@ do
             if enemy and enemy.Parent then
                 local hum = enemy:FindFirstChild("Humanoid")
                 if hum and hum.Health and hum.Health > 0 then
-                    local part = aura_getTargetPart(enemy)
+                    local parts = aura_getTargetParts(enemy)
+                    local part = parts and parts[1]
                     if part and part.Parent then
                         local ok, pos = pcall(function() return part.Position end)
                         if ok and pos then
@@ -5346,7 +5809,7 @@ do
                             local dz=pos.Z-myPos.Z
                             local d=math.sqrt(dx*dx+dy*dy+dz*dz)
                             if d <= aura.maxDist and d >= aura.minDist then
-                                table.insert(results, {enemy=enemy, part=part, dist=d})
+                                table.insert(results, {enemy=enemy, part=part, parts=parts, dist=d})
                             end
                         end
                     end
@@ -5360,10 +5823,20 @@ do
         if #list == 0 then return end
         local hitTable = {}
         local primary = nil
+        local addedTargets = 0
+        local addedHits = 0
         for _, entry in ipairs(list) do
+            if addedTargets >= aura.maxTargets or addedHits >= aura.maxHits then break end
             if entry.enemy and entry.enemy.Parent and entry.part and entry.part.Parent then
-                table.insert(hitTable, {entry.enemy, entry.part})
-                if not primary then primary = entry.part end
+                addedTargets = addedTargets + 1
+                for _, part in ipairs(entry.parts or {entry.part}) do
+                    if addedHits >= aura.maxHits then break end
+                    if part and part.Parent then
+                        table.insert(hitTable, {entry.enemy, part})
+                        addedHits = addedHits + 1
+                        if not primary then primary = part end
+                    end
+                end
             end
         end
         if #hitTable == 0 then return end
@@ -5388,6 +5861,19 @@ do
         Callback=function(v) aura.maxDist = v end
     })
 
+    mainTab:AddToggle("npc_aura_instakill", {
+        Text="Insta Kill Nearest", Description="Sets the nearest NPC's health to 0 using memory. MATCHA PRO ONLY!",
+        Default=false, Keybind=true, Column=1,
+        Callback=function(v)
+            aura.instaKill = v
+            if v and not RAID_INSTA_HEALTH_OFF then
+                notify("Health offsets not loaded!", "laced.club", 2)
+            else
+                notify(v and "Insta Kill Nearest ON!" or "Insta Kill Nearest OFF!", "laced.club", 2)
+            end
+        end
+    })
+
     task.spawn(function()
         while true do
             if aura.enabled then
@@ -5403,6 +5889,52 @@ do
                     aura_attack(enemies)
                 end
                 task.wait(0.05)
+            else
+                task.wait(0.1)
+            end
+        end
+    end)
+
+    task.spawn(function()
+        while true do
+            if aura.instaKill and RAID_INSTA_HEALTH_OFF then
+                local char = LocalPlayer.Character
+                local hrp = char and char:FindFirstChild("HumanoidRootPart")
+                if hrp then
+                    local myPos = hrp.Position
+                    local folder = game.Workspace:FindFirstChild("Enemies")
+                    if folder then
+                        local nearest, bestDist = nil, aura.maxDist
+                        for _, enemy in ipairs(folder:GetChildren()) do
+                            if enemy and enemy.Parent then
+                                local hum = enemy:FindFirstChild("Humanoid")
+                                if hum and hum.Health and hum.Health > 0 then
+                                    local root = enemy:FindFirstChild("HumanoidRootPart") or enemy:FindFirstChildOfClass("BasePart")
+                                    if root then
+                                        local ok, pos = pcall(function() return root.Position end)
+                                        if ok and pos then
+                                            local dx=pos.X-myPos.X
+                                            local dy=pos.Y-myPos.Y
+                                            local dz=pos.Z-myPos.Z
+                                            local d=math.sqrt(dx*dx+dy*dy+dz*dz)
+                                            if d <= bestDist then
+                                                bestDist = d
+                                                nearest = hum
+                                            end
+                                        end
+                                    end
+                                end
+                            end
+                        end
+                        if nearest then
+                            local okAddr, addr = pcall(function() return nearest.Address end)
+                            if okAddr and type(addr) == "number" and addr > 4096 then
+                                pcall(memory_write, "float", addr + RAID_INSTA_HEALTH_OFF, 0)
+                            end
+                        end
+                    end
+                end
+                task.wait()
             else
                 task.wait(0.1)
             end
@@ -6677,8 +7209,3 @@ task.spawn(function()
 end)
 
 while true do task.wait(1) end
-
-
-
-
-
