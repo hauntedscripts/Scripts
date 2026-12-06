@@ -104,6 +104,8 @@ S = {
     RAID_TWEEN_SPEED = 320,
     MASTERY_TWEEN_SPEED = 320,
     BOAT_TWEEN_SPEED = 500,
+    TRAVEL_SPEED   = 400,
+    EMBER_SPEED    = 1200,
     MIN_SPEED      = 50,
     MAX_SPEED      = 1000,
     SPEED_STEP     = 50,
@@ -545,7 +547,17 @@ islandList = {
 
 do
     local ok, err = pcall(function()
-        local ueSource = game:HttpGet("https://raw.githubusercontent.com/hauntedscripts/Scripts2/refs/heads/main/matcha%20ue")
+        local libraryUrl = "https://raw.githubusercontent.com/hauntedscripts/Scripts2/refs/heads/main/matcha%20ue"
+        local stamp
+        local okSeconds, seconds = pcall(function() return os.time() end)
+        if okSeconds and tonumber(seconds) then stamp = tostring(math.floor(tonumber(seconds))) end
+        local okClock, ticks = pcall(function() return os.clock() end)
+        if okClock and tonumber(ticks) then
+            local fraction = math.floor((tonumber(ticks) % 1) * 100000)
+            stamp = (stamp or "") .. tostring(fraction)
+        end
+        if not stamp then stamp = tostring(os.clock and math.floor(os.clock() * 1000) or 1) end
+        local ueSource = game:HttpGet(libraryUrl .. "?_=" .. stamp)
         local ueChunk, ueError = loadstring(ueSource, "laced.club UE")
         if not ueChunk then error(ueError or "UE compile failed") end
         ueChunk()
@@ -659,7 +671,9 @@ do
                     AllowNull = info.AllowNull == true,
                     Callback = info.Callback,
                     Tooltip = info.Description,
+                    MaxVisible = info.MaxVisible,
                 })
+                if info.MaxVisible then dropdown.MaxVisible = tonumber(info.MaxVisible) end
                 return enhanceControl(id, dropdown)
             end
 
@@ -741,6 +755,11 @@ do
                 return list
             end
 
+            function tab:ShowTab()
+                if self.Raw and self.Raw.ShowTab then self.Raw:ShowTab() end
+                return self
+            end
+
             return tab
         end
 
@@ -754,6 +773,8 @@ do
                 Height = info.Height or 500,
                 AutoShow = false,
                 Center = true,
+                Popup = true,
+                ZBase = 200,
             })
             adapter.Raw.Toggled = true
             local page = makeTab(raw:AddTab(info.Title or "Settings"))
@@ -1000,194 +1021,11 @@ local miscTab=Window:AddTab("Misc")
 local misc2Tab=Window:AddTab("Misc2")
 local otherTab=Window:AddTab("Other")
 local pvpTab=Window:AddTab("PvP")
-local automationTab=Window:AddTab("Automation")
+local automationTab=Window:AddTab("Auto")
 
 do
-    local MagnetSettings={
-        enabled=false,
-        targetPlayers=true,
-        autoFarm=false,
-        autoFarmNearest=false,
-        farmMode=nil,
-        selectedPlayerName="",
-        range=100,
-        attackNumber=1,
-        m1Delay=0.10
-    }
 
-    local MAGNET_FARM_X_OFFSET=10
-    local MAGNET_FARM_TWEEN_SPEED=350
-    local MAGNET_NEAREST_ATTACK_TIME=1
-    local MagnetNearestFarm={
-        target=nil,
-        attacking=false,
-        attackEnds=0,
-        holdPosition=nil,
-        visited={}
-    }
-
-    local function magnetResetNearestFarm()
-        MagnetNearestFarm.target=nil
-        MagnetNearestFarm.attacking=false
-        MagnetNearestFarm.attackEnds=0
-        MagnetNearestFarm.holdPosition=nil
-        MagnetNearestFarm.visited={}
-    end
-
-    local function magnetGetPlayerNames()
-        local names={}
-        for _,player in pairs(Players:GetChildren()) do
-            if player~=LocalPlayer then table.insert(names,player.Name) end
-        end
-        if #names==0 then table.insert(names,"No players") end
-        return names
-    end
-
-    local function magnetFindPlayerByName(name)
-        if type(name)~="string" or name=="" then return nil end
-        for _,player in pairs(Players:GetChildren()) do
-            if player~=LocalPlayer and player.Name==name then return player end
-        end
-        return nil
-    end
-
-    misc2Tab:AddSection("Magnet M1 Aura",{Column=1})
-    misc2Tab:AddToggle("magnet_m1_aura",{
-        Text="Magnet M1 Aura",
-        Description="Aims Magnet M1 at the closest enemy or enabled player target",
-        Default=false,
-        Keybind=true,
-        Column=1,
-        Callback=function(value)
-            MagnetSettings.enabled=value
-            notify(value and "Magnet M1 Aura ON!" or "Magnet M1 Aura OFF!","laced.club",2)
-        end
-    })
-
-    misc2Tab:AddToggle("magnet_target_players",{
-        Text="Target Players",
-        Description="Allow Magnet M1 Aura to target other players",
-        Default=true,
-        Column=1,
-        Callback=function(value) MagnetSettings.targetPlayers=value end
-    })
-
-    misc2Tab:AddSlider("magnet_target_range",{
-        Text="Target Range",
-        Description="Maximum aura targeting distance in studs",
-        Min=10,Max=2000,Step=10,Integer=true,Default=100,Column=1,
-        Color=Color3.fromRGB(210,70,255),
-        Callback=function(value)
-            MagnetSettings.range=math.max(10,tonumber(value) or 100)
-        end
-    })
-
-    misc2Tab:AddSlider("magnet_m1_delay",{
-        Text="Wait Between M1s",
-        Description="Seconds to wait between Magnet remote calls",
-        Min=0.01,Max=2,Step=0.01,Integer=false,Default=0.10,Column=1,
-        Color=Color3.fromRGB(0,220,255),
-        Callback=function(value)
-            MagnetSettings.m1Delay=math.max(0.01,tonumber(value) or 0.10)
-        end
-    })
-
-    misc2Tab:AddSlider("magnet_attack_number",{
-        Text="Attack Number",
-        Description="Selects Magnet M1 attack 1 through 5",
-        Min=1,Max=5,Step=1,Integer=true,Default=1,Column=1,
-        Color=Color3.fromRGB(255,80,150),
-        Callback=function(value)
-            MagnetSettings.attackNumber=math.max(1,math.min(5,math.floor(tonumber(value) or 1)))
-        end
-    })
-
-    misc2Tab:AddSection("Magnet Auto Farm",{Column=2})
-    misc2Tab:AddToggle("magnet_auto_farm",{
-        Text="Auto Farm Player",
-        Description="Tweens 10 studs along X from the selected player and spams Magnet M1",
-        Default=false,Keybind=true,Column=2,
-        Callback=function(value)
-            MagnetSettings.autoFarm=value
-            if value then
-                MagnetSettings.farmMode="player"
-                MagnetSettings.autoFarmNearest=false
-                magnetResetNearestFarm()
-                pcall(function() Window:Set("magnet_auto_farm_nearest",false) end)
-            elseif MagnetSettings.farmMode=="player" then
-                MagnetSettings.farmMode=nil
-            end
-            notify(value and "Magnet Auto Farm Player ON!" or "Magnet Auto Farm Player OFF!","laced.club",2)
-        end
-    })
-
-    misc2Tab:AddToggle("magnet_auto_farm_nearest",{
-        Text="Auto Farm Nearest Enemy",
-        Description="Tweens to each nearest enemy, holds still for 1 second, then switches",
-        Default=false,Column=2,
-        Callback=function(value)
-            MagnetSettings.autoFarmNearest=value
-            magnetResetNearestFarm()
-            if value then
-                MagnetSettings.farmMode="enemy"
-                MagnetSettings.autoFarm=false
-                pcall(function() Window:Set("magnet_auto_farm",false) end)
-            elseif MagnetSettings.farmMode=="enemy" then
-                MagnetSettings.farmMode=nil
-            end
-            notify(value and "Magnet Auto Farm Nearest ON!" or "Magnet Auto Farm Nearest OFF!","laced.club",2)
-        end
-    })
-
-    local initialMagnetPlayerNames=magnetGetPlayerNames()
-    if initialMagnetPlayerNames[1]~="No players" then
-        MagnetSettings.selectedPlayerName=initialMagnetPlayerNames[1]
-    end
-
-    local magnetPlayerDropdown=misc2Tab:AddDropdown("magnet_target_player",{
-        Text="Target Player",
-        Description="Select the player Magnet Auto Farm follows",
-        Options=initialMagnetPlayerNames,
-        Default=initialMagnetPlayerNames[1],
-        MaxVisible=8,
-        Column=2,
-        Callback=function(selected)
-            if type(selected)=="string" and selected~="No players" then
-                MagnetSettings.selectedPlayerName=selected
-            end
-        end
-    })
-
-    misc2Tab:AddButton("magnet_rescan_players",{
-        Text="Rescan Players",
-        Description="Refreshes the Magnet target player list",
-        Column=2,
-        Callback=function()
-            local names=magnetGetPlayerNames()
-            local keptSelection=false
-            for _,name in pairs(names) do
-                if name==MagnetSettings.selectedPlayerName then keptSelection=true end
-            end
-
-            local refreshed=false
-            if magnetPlayerDropdown then
-                refreshed=pcall(function() magnetPlayerDropdown:SetValues(names) end)
-                if not refreshed then
-                    refreshed=pcall(function() magnetPlayerDropdown:SetOptions(names) end)
-                end
-            end
-
-            if not keptSelection then
-                MagnetSettings.selectedPlayerName=names[1]~="No players" and names[1] or ""
-                if MagnetSettings.selectedPlayerName~="" then
-                    pcall(function() magnetPlayerDropdown:SetValue(MagnetSettings.selectedPlayerName) end)
-                end
-            end
-            notify(refreshed and "Player list refreshed" or "Player list refresh failed","laced.club",2)
-        end
-    })
-
-    local function magnetGetRoot(model)
+    local function combatGetRoot(model)
         if not model then return nil end
         return model:FindFirstChild("HumanoidRootPart")
             or model:FindFirstChild("UpperTorso")
@@ -1195,240 +1033,26 @@ do
             or model:FindFirstChildWhichIsA("BasePart")
     end
 
-    local function magnetIsAlive(model)
+    local function combatIsAlive(model)
         if not model or not model.Parent then return false end
         local humanoid=model:FindFirstChildOfClass("Humanoid")
         return not humanoid or humanoid.Health>0
     end
 
-    local function magnetDistanceSquared(a,b)
+    local function combatDistanceSquared(a,b)
         local dx=a.X-b.X
         local dy=a.Y-b.Y
         local dz=a.Z-b.Z
         return dx*dx+dy*dy+dz*dz
     end
 
-    local function magnetConsiderTarget(origin,model,bestModel,bestRoot,bestDistanceSquared)
-        if model and model~=LocalPlayer.Character and magnetIsAlive(model) then
-            local root=magnetGetRoot(model)
-            if root then
-                local currentDistanceSquared=magnetDistanceSquared(origin,root.Position)
-                if currentDistanceSquared<bestDistanceSquared then
-                    return model,root,currentDistanceSquared
-                end
-            end
-        end
-        return bestModel,bestRoot,bestDistanceSquared
-    end
-
-    local function magnetFindClosestTarget(playerRoot)
-        local bestModel=nil
-        local bestRoot=nil
-        local bestDistanceSquared=MagnetSettings.range*MagnetSettings.range
-        local origin=playerRoot.Position
-        local enemies=game.Workspace:FindFirstChild("Enemies")
-
-        if enemies then
-            for _,enemy in pairs(enemies:GetChildren()) do
-                bestModel,bestRoot,bestDistanceSquared=magnetConsiderTarget(
-                    origin,enemy,bestModel,bestRoot,bestDistanceSquared
-                )
-            end
-        end
-
-        if MagnetSettings.targetPlayers then
-            for _,player in pairs(Players:GetChildren()) do
-                if player~=LocalPlayer then
-                    bestModel,bestRoot,bestDistanceSquared=magnetConsiderTarget(
-                        origin,player.Character,bestModel,bestRoot,bestDistanceSquared
-                    )
-                end
-            end
-        end
-        return bestModel,bestRoot
-    end
-
-    local function magnetFindClosestEnemy(playerRoot,excluded)
-        local enemies=game.Workspace:FindFirstChild("Enemies")
-        if not enemies then return nil,nil end
-        local bestModel=nil
-        local bestRoot=nil
-        local bestDistanceSquared=MagnetSettings.range*MagnetSettings.range
-        local origin=playerRoot.Position
-
-        for _,enemy in pairs(enemies:GetChildren()) do
-            if not excluded or not excluded[enemy] then
-                bestModel,bestRoot,bestDistanceSquared=magnetConsiderTarget(
-                    origin,enemy,bestModel,bestRoot,bestDistanceSquared
-                )
-            end
-        end
-        return bestModel,bestRoot
-    end
-
-    local function magnetGetRemote()
-        local characters=game.Workspace:FindFirstChild("Characters")
-        local character=characters and characters:FindFirstChild(LocalPlayer.Name)
-        if not character then character=LocalPlayer.Character end
-        local magnet=character and character:FindFirstChild("Magnet-Magnet")
-        return magnet and magnet:FindFirstChild("LeftClickRemote")
-    end
-
-    local function magnetDirectionTo(origin,target)
+    local function combatDirectionTo(origin,target)
         local dx=target.X-origin.X
         local dy=target.Y-origin.Y
         local dz=target.Z-origin.Z
         local length=math.sqrt(dx*dx+dy*dy+dz*dz)
         if length<0.001 then return Vector3.new(0,0,-1) end
         return Vector3.new(dx/length,dy/length,dz/length)
-    end
-
-    local function magnetGetSelectedPlayerTarget()
-        local player=magnetFindPlayerByName(MagnetSettings.selectedPlayerName)
-        local character=player and player.Character
-        if not magnetIsAlive(character) then return nil,nil end
-        return character,magnetGetRoot(character)
-    end
-
-    task.spawn(function()
-        local lastStep=os.clock()
-        while true do
-            local now=os.clock()
-            local deltaTime=now-lastStep
-            lastStep=now
-
-            if MagnetSettings.farmMode=="player" or MagnetSettings.farmMode=="enemy" then
-                local character=LocalPlayer.Character
-                local playerRoot=magnetGetRoot(character)
-                local targetModel,targetRoot=nil,nil
-
-                if MagnetSettings.farmMode=="enemy" and playerRoot then
-                    if MagnetNearestFarm.attacking then
-                        targetModel=MagnetNearestFarm.target
-                    elseif MagnetNearestFarm.target and not magnetIsAlive(MagnetNearestFarm.target) then
-                        MagnetNearestFarm.visited[MagnetNearestFarm.target]=true
-                        MagnetNearestFarm.target=nil
-                        MagnetNearestFarm.attacking=false
-                        MagnetNearestFarm.attackEnds=0
-                        MagnetNearestFarm.holdPosition=nil
-                    end
-
-                    if not MagnetNearestFarm.attacking and not MagnetNearestFarm.target then
-                        targetModel,targetRoot=magnetFindClosestEnemy(playerRoot,MagnetNearestFarm.visited)
-                        if not targetModel then
-                            MagnetNearestFarm.visited={}
-                            targetModel,targetRoot=magnetFindClosestEnemy(playerRoot,MagnetNearestFarm.visited)
-                        end
-                        MagnetNearestFarm.target=targetModel
-                    elseif not MagnetNearestFarm.attacking then
-                        targetModel=MagnetNearestFarm.target
-                        targetRoot=magnetGetRoot(targetModel)
-                    end
-                else
-                    targetModel,targetRoot=magnetGetSelectedPlayerTarget()
-                end
-
-                if MagnetSettings.farmMode=="enemy" and not MagnetNearestFarm.attacking
-                    and targetModel and not targetRoot then
-                    MagnetNearestFarm.visited[targetModel]=true
-                    MagnetNearestFarm.target=nil
-                end
-
-                if playerRoot and MagnetSettings.farmMode=="enemy" and MagnetNearestFarm.attacking then
-                    if MagnetNearestFarm.holdPosition then
-                        playerRoot.Position=MagnetNearestFarm.holdPosition
-                    end
-                    playerRoot.Velocity=Vector3.new(0,0,0)
-                    playerRoot.AssemblyLinearVelocity=Vector3.new(0,0,0)
-
-                    if now>=MagnetNearestFarm.attackEnds then
-                        if MagnetNearestFarm.target then
-                            MagnetNearestFarm.visited[MagnetNearestFarm.target]=true
-                        end
-                        MagnetNearestFarm.target=nil
-                        MagnetNearestFarm.attacking=false
-                        MagnetNearestFarm.attackEnds=0
-                        MagnetNearestFarm.holdPosition=nil
-                    end
-                elseif playerRoot and targetModel and targetRoot then
-                    local currentPosition=playerRoot.Position
-                    local targetPosition=Vector3.new(
-                        targetRoot.Position.X+MAGNET_FARM_X_OFFSET,
-                        targetRoot.Position.Y,
-                        targetRoot.Position.Z
-                    )
-                    local dx=targetPosition.X-currentPosition.X
-                    local dy=targetPosition.Y-currentPosition.Y
-                    local dz=targetPosition.Z-currentPosition.Z
-                    local distance=math.sqrt(dx*dx+dy*dy+dz*dz)
-
-                    if distance>0.01 then
-                        local maxStep=MAGNET_FARM_TWEEN_SPEED*math.min(deltaTime,0.1)
-                        local alpha=math.min(maxStep/distance,1)
-                        playerRoot.Position=Vector3.new(
-                            currentPosition.X+dx*alpha,
-                            currentPosition.Y+dy*alpha,
-                            currentPosition.Z+dz*alpha
-                        )
-                    end
-
-                    if MagnetSettings.farmMode=="enemy" and MagnetNearestFarm.target==targetModel
-                        and not MagnetNearestFarm.attacking and distance<=1.5 then
-                        playerRoot.Position=targetPosition
-                        MagnetNearestFarm.attacking=true
-                        MagnetNearestFarm.attackEnds=now+MAGNET_NEAREST_ATTACK_TIME
-                        MagnetNearestFarm.holdPosition=targetPosition
-                    end
-                    playerRoot.Velocity=Vector3.new(0,0,0)
-                    playerRoot.AssemblyLinearVelocity=Vector3.new(0,0,0)
-                end
-            end
-            task.wait()
-        end
-    end)
-
-    task.spawn(function()
-        local lastM1=0
-        while true do
-            if MagnetSettings.enabled or MagnetSettings.farmMode~=nil then
-                local character=LocalPlayer.Character
-                local playerRoot=magnetGetRoot(character)
-                local now=os.clock()
-
-                if playerRoot and now-lastM1>=MagnetSettings.m1Delay then
-                    local targetModel,targetRoot=nil,nil
-                    if MagnetSettings.farmMode=="enemy" then
-                        if MagnetNearestFarm.attacking and magnetIsAlive(MagnetNearestFarm.target) then
-                            targetModel=MagnetNearestFarm.target
-                            targetRoot=magnetGetRoot(targetModel)
-                        end
-                    elseif MagnetSettings.farmMode=="player" then
-                        targetModel,targetRoot=magnetGetSelectedPlayerTarget()
-                    else
-                        targetModel,targetRoot=magnetFindClosestTarget(playerRoot)
-                    end
-
-                    local remote=magnetGetRemote()
-                    if targetModel and targetRoot and remote then
-                        local direction=magnetDirectionTo(playerRoot.Position,targetRoot.Position)
-                        local ok,err=pcall(function()
-                            remote:FireServer(direction,MagnetSettings.attackNumber)
-                        end)
-                        if not ok then warn("Magnet M1 failed: "..tostring(err)) end
-                        lastM1=now
-                    end
-                end
-            end
-            task.wait()
-        end
-    end)
-
-    local function combatGetRemote(toolName)
-        local characters=game.Workspace:FindFirstChild("Characters")
-        local character=characters and characters:FindFirstChild(LocalPlayer.Name)
-        if not character then character=LocalPlayer.Character end
-        local tool=character and character:FindFirstChild(toolName)
-        return tool and tool:FindFirstChild("LeftClickRemote")
     end
 
     local function combatFindClosestTarget(playerRoot,range,includePlayers)
@@ -1438,10 +1062,10 @@ do
         local origin=playerRoot.Position
 
         local function addTarget(model)
-            if not model or model==LocalPlayer.Character or not magnetIsAlive(model) then return end
-            local root=magnetGetRoot(model)
+            if not model or model==LocalPlayer.Character or not combatIsAlive(model) then return end
+            local root=combatGetRoot(model)
             if not root then return end
-            local distanceSquared=magnetDistanceSquared(origin,root.Position)
+            local distanceSquared=combatDistanceSquared(origin,root.Position)
             if distanceSquared<closestDistanceSquared then
                 closestModel=model
                 closestRoot=root
@@ -1465,51 +1089,144 @@ do
         return closestModel,closestRoot
     end
 
-    local HellfireSettings={enabled=false,targetPlayers=true,range=100,attackNumber=1,delay=0.10}
-    misc2Tab:AddSection("Hellfire Gas Aura",{Column=2})
-    misc2Tab:AddToggle("hellfire_gas_aura",{
-        Text="Hellfire Gas Aura",
-        Description="Fires Hellfire Gas at the closest enemy or player in range",
+    local FruitM1Settings={enabled=false,targetPlayers=true,range=100,attackNumber=1,delay=0.10,toolName=nil}
+
+    local function fruitIsFruitTool(tool)
+        if not tool then return false end
+        local okClass,className=pcall(function() return tool.ClassName end)
+        if not okClass or className~="Tool" then return false end
+        local okTip,toolTip=pcall(function() return tool.ToolTip end)
+        if okTip and type(toolTip)=="string" and toolTip~="" then
+            return toolTip=="Blox Fruit"
+        end
+        local okName,name=pcall(function() return tool.Name end)
+        if okName and type(name)=="string" then
+            local position=1
+            while true do
+                local dash=string.find(name,"-",position,true)
+                if not dash then break end
+                local left=string.sub(name,1,dash-1)
+                local right=string.sub(name,dash+1)
+                if left~="" and left==right then return true end
+                position=dash+1
+            end
+        end
+        return false
+    end
+
+    local function fruitFindByName(container,name)
+        if not container or not name then return nil end
+        local okChild,child=pcall(function() return container:FindFirstChild(name) end)
+        if okChild and child and fruitIsFruitTool(child) then return child end
+        return nil
+    end
+
+    local function fruitGetOwnedTool(preferredName)
+        local characters=game.Workspace:FindFirstChild("Characters")
+        local character=characters and characters:FindFirstChild(LocalPlayer.Name)
+        if not character then character=LocalPlayer.Character end
+        local backpack=LocalPlayer:FindFirstChild("Backpack")
+
+        if preferredName then
+            local preferred=fruitFindByName(character,preferredName) or fruitFindByName(backpack,preferredName)
+            if preferred then return preferred,character end
+        end
+
+        if character then
+            local okChildren,children=pcall(function() return character:GetChildren() end)
+            if okChildren and children then
+                for _,child in pairs(children) do
+                    if fruitIsFruitTool(child) then return child,character end
+                end
+            end
+        end
+
+        if backpack then
+            local okChildren,children=pcall(function() return backpack:GetChildren() end)
+            if okChildren and children then
+                for _,child in pairs(children) do
+                    if fruitIsFruitTool(child) then return child,character end
+                end
+            end
+        end
+
+        return nil,character
+    end
+
+    local function fruitEquipTool(tool,character)
+        if not tool or not character then return nil end
+        local okParent,parent=pcall(function() return tool.Parent end)
+        if okParent and parent==character then return tool end
+        local okHumanoid,humanoid=pcall(function() return character:FindFirstChildOfClass("Humanoid") end)
+        if okHumanoid and humanoid then pcall(function() humanoid:EquipTool(tool) end) end
+        local okNewParent,newParent=pcall(function() return tool.Parent end)
+        if not okNewParent or newParent~=character then
+            pcall(function() tool.Parent=character end)
+        end
+        return tool
+    end
+
+    local function fruitM1Fire(tool,direction,attackNumber)
+        if not tool then return false end
+        local okRemote,remote=pcall(function() return tool:FindFirstChild("LeftClickRemote") end)
+        if not okRemote or not remote then return false end
+        local okFire=pcall(function() remote:FireServer(direction,attackNumber,true) end)
+        if okFire then pcall(function() remote:FireServer(false) end) end
+        return okFire
+    end
+
+    misc2Tab:AddSection("Fruit M1 Aura",{Column=2})
+    misc2Tab:AddToggle("fruit_m1_aura",{
+        Text="Fruit M1 Aura",
+        Description="Fires the equipped fruit's M1 at the closest enemy or player. Works with every fruit and auto-equips one if needed",
         Default=false,Keybind=true,Column=2,
         Callback=function(value)
-            HellfireSettings.enabled=value
-            notify(value and "Hellfire Gas Aura ON!" or "Hellfire Gas Aura OFF!","laced.club",2)
+            FruitM1Settings.enabled=value
+            notify(value and "Fruit M1 Aura ON!" or "Fruit M1 Aura OFF!","laced.club",2)
         end
     })
-    misc2Tab:AddToggle("hellfire_target_players",{
+    misc2Tab:AddToggle("fruit_m1_target_players",{
         Text="Target Players",Description="Include players in the closest-target search",
         Default=true,Column=2,
-        Callback=function(value) HellfireSettings.targetPlayers=value end
+        Callback=function(value) FruitM1Settings.targetPlayers=value end
     })
-    misc2Tab:AddSlider("hellfire_target_range",{
-        Text="Target Range",Description="Maximum distance for the closest Hellfire target",
+    misc2Tab:AddSlider("fruit_m1_range",{
+        Text="Target Range",Description="Maximum distance for the closest fruit M1 target",
         Min=10,Max=2000,Step=10,Integer=true,Default=100,Column=2,
-        Callback=function(value) HellfireSettings.range=math.max(10,tonumber(value) or 100) end
+        Callback=function(value) FruitM1Settings.range=math.max(10,tonumber(value) or 100) end
     })
-    misc2Tab:AddSlider("hellfire_attack_number",{
-        Text="Attack Number",Description="Hellfire Gas attack number",
+    misc2Tab:AddSlider("fruit_m1_attack_number",{
+        Text="Attack Number",Description="Fruit M1 attack number",
         Min=1,Max=5,Step=1,Integer=true,Default=1,Column=2,
-        Callback=function(value) HellfireSettings.attackNumber=math.max(1,math.min(5,math.floor(tonumber(value) or 1))) end
+        Callback=function(value) FruitM1Settings.attackNumber=math.max(1,math.min(5,math.floor(tonumber(value) or 1))) end
     })
-    misc2Tab:AddSlider("hellfire_m1_delay",{
-        Text="Wait Between Shots",Description="Seconds between Hellfire shots",
+    misc2Tab:AddSlider("fruit_m1_delay",{
+        Text="Wait Between M1s",Description="Seconds between fruit M1 shots",
         Min=0.01,Max=2,Step=0.01,Integer=false,Default=0.10,Column=2,
-        Callback=function(value) HellfireSettings.delay=math.max(0.01,tonumber(value) or 0.10) end
+        Callback=function(value) FruitM1Settings.delay=math.max(0.01,tonumber(value) or 0.10) end
     })
 
     task.spawn(function()
         local lastShot=0
         while true do
-            if HellfireSettings.enabled then
-                local playerRoot=magnetGetRoot(LocalPlayer.Character)
+            if FruitM1Settings.enabled then
+                local playerRoot=combatGetRoot(LocalPlayer.Character)
                 local now=os.clock()
-                if playerRoot and now-lastShot>=HellfireSettings.delay then
-                    local targetModel,targetRoot=combatFindClosestTarget(playerRoot,HellfireSettings.range,HellfireSettings.targetPlayers)
-                    local remote=combatGetRemote("Hellfire (Gas)-Hellfire (Gas)")
-                    if targetModel and targetRoot and remote then
-                        local direction=magnetDirectionTo(playerRoot.Position,targetRoot.Position)
-                        pcall(function() remote:FireServer(direction,HellfireSettings.attackNumber) end)
-                        lastShot=now
+                if playerRoot and now-lastShot>=FruitM1Settings.delay then
+                    local targetModel,targetRoot=combatFindClosestTarget(playerRoot,FruitM1Settings.range,FruitM1Settings.targetPlayers)
+                    if targetModel and targetRoot then
+                        local tool,character=fruitGetOwnedTool(FruitM1Settings.toolName)
+                        if tool then
+                            FruitM1Settings.toolName=tool.Name
+                            tool=fruitEquipTool(tool,character)
+                            if tool then
+                                local direction=combatDirectionTo(playerRoot.Position,targetRoot.Position)
+                                fruitM1Fire(tool,direction,FruitM1Settings.attackNumber)
+                                lastShot=now
+                            end
+                        else
+                            FruitM1Settings.toolName=nil
+                        end
                     end
                 end
             end
@@ -1517,57 +1234,6 @@ do
         end
     end)
 
-    local DragonSettings={enabled=false,targetPlayers=true,range=100,attackNumber=1,delay=0.10}
-    misc2Tab:AddSection("Dragon Aura",{Column=2})
-    misc2Tab:AddToggle("dragon_aura",{
-        Text="Dragon Aura",
-        Description="Fires Dragon at the closest enemy or player in range",
-        Default=false,Keybind=true,Column=2,
-        Callback=function(value)
-            DragonSettings.enabled=value
-            notify(value and "Dragon Aura ON!" or "Dragon Aura OFF!","laced.club",2)
-        end
-    })
-    misc2Tab:AddToggle("dragon_target_players",{
-        Text="Target Players",Description="Include players in the closest-target search",
-        Default=true,Column=2,
-        Callback=function(value) DragonSettings.targetPlayers=value end
-    })
-    misc2Tab:AddSlider("dragon_target_range",{
-        Text="Target Range",Description="Maximum distance for the closest Dragon target",
-        Min=10,Max=2000,Step=10,Integer=true,Default=100,Column=2,
-        Callback=function(value) DragonSettings.range=math.max(10,tonumber(value) or 100) end
-    })
-    misc2Tab:AddSlider("dragon_attack_number",{
-        Text="Attack Number",Description="Dragon attack number",
-        Min=1,Max=5,Step=1,Integer=true,Default=1,Column=2,
-        Callback=function(value) DragonSettings.attackNumber=math.max(1,math.min(5,math.floor(tonumber(value) or 1))) end
-    })
-    misc2Tab:AddSlider("dragon_m1_delay",{
-        Text="Wait Between Shots",Description="Seconds between Dragon shots",
-        Min=0.01,Max=2,Step=0.01,Integer=false,Default=0.10,Column=2,
-        Callback=function(value) DragonSettings.delay=math.max(0.01,tonumber(value) or 0.10) end
-    })
-
-    task.spawn(function()
-        local lastShot=0
-        while true do
-            if DragonSettings.enabled then
-                local playerRoot=magnetGetRoot(LocalPlayer.Character)
-                local now=os.clock()
-                if playerRoot and now-lastShot>=DragonSettings.delay then
-                    local targetModel,targetRoot=combatFindClosestTarget(playerRoot,DragonSettings.range,DragonSettings.targetPlayers)
-                    local remote=combatGetRemote("Dragon-Dragon")
-                    if targetModel and targetRoot and remote then
-                        local direction=magnetDirectionTo(playerRoot.Position,targetRoot.Position)
-                        pcall(function() remote:FireServer(direction,DragonSettings.attackNumber) end)
-                        lastShot=now
-                    end
-                end
-            end
-            task.wait()
-        end
-    end)
 end
 
 misc2Tab:AddSection("Teams (matcha pro)",{Column=1})
@@ -1701,6 +1367,202 @@ miscTab:AddToggle("auto_mirage_tween",{
 miscTab:AddToggle("auto_mirage_gear",{
     Text="Collect Mirage Gear",Description="Finds and tweens to the visible Mirage gear",Default=false,Column=2,
     Callback=function(v) S.autoMirageGear=v end
+})
+
+do
+    local sea3Islands={
+        {name="Turtle Mansion",pos=Vector3.new(-12545,332,-7791)},
+        {name="Turtle Entrance",pos=Vector3.new(-10165,331,-8303)},
+        {name="Turtle Center",pos=Vector3.new(-12000,331,-9210)},
+        {name="Turtle Mountain",pos=Vector3.new(-12856,844,-10735)},
+        {name="Port",pos=Vector3.new(-341,20,5531)},
+        {name="Peanut Land",pos=Vector3.new(-2036,9,-9965)},
+        {name="Cake Land",pos=Vector3.new(-2097,70,-12146)},
+        {name="Chocolate Island",pos=Vector3.new(382,126,-12728)},
+        {name="Ice Cream Land",pos=Vector3.new(-930,56,-10864)},
+        {name="Haunted Castle",pos=Vector3.new(-9532,142,5526)},
+        {name="Hydra Town",pos=Vector3.new(5271,1005,384)},
+        {name="Hydra Arena",pos=Vector3.new(5027,173,-2003)},
+        {name="Sea Castle",pos=Vector3.new(-5493,313,-2840)},
+        {name="Tiki Outpost",pos=Vector3.new(-16439,527,434)},
+        {name="Great Tree",pos=Vector3.new(4364,565,-6161)},
+        {name="Great Tree Top",pos=Vector3.new(3032,2281,-7324)},
+    }
+
+    local sea1Islands={
+        {name="Jungle",pos=Vector3.new(-1512,73,26)},
+        {name="Pirate Village",pos=Vector3.new(-1274,58,4065)},
+        {name="Underwater",pos=Vector3.new(4056,94,-1815)},
+        {name="Colosseum",pos=Vector3.new(-1495,62,-3018)},
+        {name="Middle Town",pos=Vector3.new(-707,48,1586)},
+        {name="Fountain",pos=Vector3.new(5442,415,4363)},
+        {name="Starter Marine",pos=Vector3.new(-2902,58,2249)},
+        {name="Upper Sky",pos=Vector3.new(-5966,5469,2056)},
+        {name="Desert",pos=Vector3.new(1317,158,4464)},
+        {name="Sky",pos=Vector3.new(-4870,927,-932)},
+        {name="Starter Island",pos=Vector3.new(848,10,1468)},
+        {name="Volcano",pos=Vector3.new(-5500,58,8489)},
+        {name="Prison",pos=Vector3.new(5060,134,757)},
+        {name="Marine Fortress",pos=Vector3.new(-4857,140,4357)},
+        {name="Snow",pos=Vector3.new(1359,23,-1315)},
+    }
+
+    local sea2Islands={
+        {name="Haunted Ship",pos=Vector3.new(-6508,83,-133)},
+        {name="Dark Arena",pos=Vector3.new(3962,13,-3461)},
+        {name="Docks 1",pos=Vector3.new(-919,8,1832)},
+        {name="Docks 2",pos=Vector3.new(-14,29,2757)},
+        {name="Docks 3",pos=Vector3.new(-1955,6,-2606)},
+        {name="Docks 4",pos=Vector3.new(-5757,6,-4991)},
+        {name="Skull",pos=Vector3.new(-2985,115,-9978)},
+        {name="Doghouse",pos=Vector3.new(-2012,125,-77)},
+        {name="Lava",pos=Vector3.new(-4913,232,-5457)},
+        {name="Raid",pos=Vector3.new(-6512,85,-4874)},
+        {name="Snow",pos=Vector3.new(1189,429,-4634)},
+        {name="Colosseum",pos=Vector3.new(-1837,44,1594)},
+        {name="Graveyard",pos=Vector3.new(-5722,126,-737)},
+        {name="Lab",pos=Vector3.new(-5555,224,-5872)},
+        {name="Mansion",pos=Vector3.new(-500,331,620)},
+        {name="Remote",pos=Vector3.new(4767,8,2872)},
+        {name="Winter Castle",pos=Vector3.new(5546,28,-6339)},
+        {name="Cafe",pos=Vector3.new(-386,73,355)},
+    }
+
+    local placeId=math.floor(game.PlaceId)
+    local currentSea=0
+    if placeId==2753915549 or placeId==85211729168715 then
+        currentSea=1
+    elseif placeId==4442272183 or placeId==79091703265657 then
+        currentSea=2
+    elseif placeId==7449423635 or placeId==100117331123089 then
+        currentSea=3
+    end
+
+    local travelIslands
+    if currentSea==1 then
+        travelIslands=sea1Islands
+    elseif currentSea==2 then
+        travelIslands=sea2Islands
+    elseif currentSea==3 then
+        travelIslands=sea3Islands
+    else
+        travelIslands={}
+    end
+
+    local travelNames={}
+    for _,isle in ipairs(travelIslands) do table.insert(travelNames,isle.name) end
+    if #travelNames==0 then travelNames={"No islands saved"} end
+
+    local travelSelected=travelNames[1]
+
+    misc2Tab:AddSection(currentSea>0 and ("Island Travel (Sea "..currentSea..")") or "Island Travel",{Column=2})
+    misc2Tab:AddDropdown("travel_island",{
+        Text="Island",Description="Destination used by the Travel button",
+        Options=travelNames,Default=travelNames[1],MaxVisible=6,Column=2,
+        Callback=function(v) if type(v)=="string" then travelSelected=v end end
+    })
+    misc2Tab:AddButton("travel_go",{
+        Text="Travel",Description="Tweens to the selected island. Turn farms off first",
+        Column=2,
+        Callback=function()
+            if #travelIslands==0 then return end
+            local target=nil
+            for _,isle in pairs(travelIslands) do
+                if isle.name==travelSelected then target=isle.pos; break end
+            end
+            if not target then return end
+            local char=LocalPlayer and LocalPlayer.Character
+            local hrp=char and char:FindFirstChild("HumanoidRootPart")
+            if not hrp then return end
+            task.spawn(function()
+                tweenTo(hrp,Vector3.new(target.X,target.Y+2,target.Z),tonumber(S.TRAVEL_SPEED) or 400,function()
+                    local current=LocalPlayer and LocalPlayer.Character
+                    return current~=nil and current:FindFirstChild("HumanoidRootPart")~=nil
+                end)
+            end)
+        end
+    })
+    misc2Tab:AddButton("travel_stop",{
+        Text="Stop Tween",Description="Cancels the current movement tween",
+        Column=2,
+        Callback=function()
+            TWEEN_STOP_TOKEN=(TWEEN_STOP_TOKEN or 0)+1
+            S.boatTweening=false
+            S.raidMoveGeneration=(S.raidMoveGeneration or 0)+1
+            local char=LocalPlayer and LocalPlayer.Character
+            local hrp=char and char:FindFirstChild("HumanoidRootPart")
+            if hrp then
+                pcall(function()
+                    hrp.Velocity=Vector3.new(0,0,0)
+                    hrp.AssemblyLinearVelocity=Vector3.new(0,0,0)
+                end)
+            end
+        end
+    })
+end
+
+local tweenSettingsPopup=Window:CreatePopup({
+    Title="Tween Speeds",
+    Width=500,
+    Height=420,
+})
+
+misc2Tab:AddSection("Tween Settings",{Column=1})
+misc2Tab:AddButton("open_tween_settings",{
+    Text="Tween Sliders",Description="Opens the tween speed panel",
+    Column=1,
+    Callback=function() tweenSettingsPopup:Show() end
+})
+
+tweenSettingsPopup:AddSection("Farming Tweens",{Column=1})
+tweenSettingsPopup:AddSlider("tween_farm_speed",{
+    Text="Farm Tween Speed", Min=50, Max=2000, Step=1, Default=S.FARM_SPEED,
+    Integer=true, Column=1, Callback=function(v) S.FARM_SPEED=v end
+})
+tweenSettingsPopup:AddSlider("tween_chest_speed",{
+    Text="Chest Tween Speed", Min=50, Max=2000, Step=1, Default=S.CHEST_SPEED,
+    Integer=true, Column=1, Callback=function(v) S.CHEST_SPEED=v end
+})
+tweenSettingsPopup:AddSlider("tween_fruit_speed",{
+    Text="Fruit Tween Speed", Min=50, Max=2000, Step=1, Default=S.FRUIT_SPEED,
+    Integer=true, Column=1, Callback=function(v) S.FRUIT_SPEED=v end
+})
+tweenSettingsPopup:AddSlider("tween_npc_speed",{
+    Text="NPC Travel Speed", Min=50, Max=2000, Step=1, Default=S.NPC_TWEEN_SPEED,
+    Integer=true, Column=1, Callback=function(v) S.NPC_TWEEN_SPEED=v end
+})
+
+tweenSettingsPopup:AddSection("Misc Tweens",{Column=1})
+tweenSettingsPopup:AddSlider("tween_travel_speed",{
+    Text="Island Travel Speed", Min=50, Max=3000, Step=1, Default=S.TRAVEL_SPEED,
+    Integer=true, Column=1, Callback=function(v) S.TRAVEL_SPEED=v end
+})
+tweenSettingsPopup:AddSlider("tween_ember_speed",{
+    Text="Ember Tween Speed", Min=50, Max=4000, Step=1, Default=S.EMBER_SPEED,
+    Integer=true, Column=1, Callback=function(v) S.EMBER_SPEED=v end
+})
+
+tweenSettingsPopup:AddSection("World Tweens",{Column=2})
+tweenSettingsPopup:AddSlider("tween_level_speed",{
+    Text="Level Tween Speed", Min=50, Max=2000, Step=1, Default=AFL.tweenSpeed,
+    Integer=true, Column=2, Callback=function(v) AFL.tweenSpeed=v end
+})
+tweenSettingsPopup:AddSlider("tween_raid_speed",{
+    Text="Raid Tween Speed", Min=50, Max=2000, Step=1, Default=S.RAID_TWEEN_SPEED,
+    Integer=true, Column=2, Callback=function(v) S.RAID_TWEEN_SPEED=v end
+})
+tweenSettingsPopup:AddSlider("tween_mastery_speed",{
+    Text="Mastery Tween Speed", Min=50, Max=2000, Step=1, Default=S.MASTERY_TWEEN_SPEED,
+    Integer=true, Column=2, Callback=function(v) S.MASTERY_TWEEN_SPEED=v end
+})
+tweenSettingsPopup:AddSlider("tween_boat_speed",{
+    Text="Boat Tween Speed", Min=50, Max=2000, Step=1, Default=S.BOAT_TWEEN_SPEED,
+    Integer=true, Column=2, Callback=function(v) S.BOAT_TWEEN_SPEED=v end
+})
+
+tweenSettingsPopup:AddSection("Panel",{Column=1})
+tweenSettingsPopup:AddButton("close_tween_settings",{
+    Text="Close", Column=1, Callback=function() tweenSettingsPopup:Hide() end
 })
 
 miscTab:AddSection("World Status",{Column=2})
@@ -2572,62 +2434,6 @@ otherTab:AddSlider("pull_slow_dist", {
     Callback=function(v) S.pullSlowDist = math.max(10, tonumber(v) or 60) end
 })
 
-otherTab:AddSection("Tween Settings", { Column = 1 })
-
-local tweenSettingsPopup=Window:CreatePopup({
-    Title="Tween Slider Settings",
-    Width=520,
-    Height=500,
-    Columns=2,
-    Divider=true
-})
-
-otherTab:AddButton("open_tween_settings", {
-    Text="Tween Sliders", Description="Open every movement tween speed slider",
-    Column=1,
-    Callback=function() tweenSettingsPopup:Show() end
-})
-
-tweenSettingsPopup:AddSection("Farming Tweens",{Column=1})
-tweenSettingsPopup:AddSlider("tween_farm_speed",{
-    Text="Farm Tween Speed", Min=50, Max=2000, Step=50, Default=S.FARM_SPEED,
-    Integer=true, Column=1, Callback=function(v) S.FARM_SPEED=v end
-})
-tweenSettingsPopup:AddSlider("tween_chest_speed",{
-    Text="Chest Tween Speed", Min=50, Max=2000, Step=50, Default=S.CHEST_SPEED,
-    Integer=true, Column=1, Callback=function(v) S.CHEST_SPEED=v end
-})
-tweenSettingsPopup:AddSlider("tween_fruit_speed",{
-    Text="Fruit Tween Speed", Min=50, Max=2000, Step=50, Default=S.FRUIT_SPEED,
-    Integer=true, Column=1, Callback=function(v) S.FRUIT_SPEED=v end
-})
-tweenSettingsPopup:AddSlider("tween_npc_speed",{
-    Text="NPC Travel Speed", Min=50, Max=2000, Step=50, Default=S.NPC_TWEEN_SPEED,
-    Integer=true, Column=1, Callback=function(v) S.NPC_TWEEN_SPEED=v end
-})
-
-tweenSettingsPopup:AddSection("World Tweens",{Column=2})
-tweenSettingsPopup:AddSlider("tween_level_speed",{
-    Text="Level Tween Speed", Min=50, Max=2000, Step=50, Default=AFL.tweenSpeed,
-    Integer=true, Column=2, Callback=function(v) AFL.tweenSpeed=v end
-})
-tweenSettingsPopup:AddSlider("tween_raid_speed",{
-    Text="Raid Tween Speed", Min=50, Max=2000, Step=50, Default=S.RAID_TWEEN_SPEED,
-    Integer=true, Column=2, Callback=function(v) S.RAID_TWEEN_SPEED=v end
-})
-tweenSettingsPopup:AddSlider("tween_mastery_speed",{
-    Text="Mastery Tween Speed", Min=50, Max=2000, Step=50, Default=S.MASTERY_TWEEN_SPEED,
-    Integer=true, Column=2, Callback=function(v) S.MASTERY_TWEEN_SPEED=v end
-})
-tweenSettingsPopup:AddSlider("tween_boat_speed",{
-    Text="Boat Tween Speed", Min=50, Max=2000, Step=50, Default=S.BOAT_TWEEN_SPEED,
-    Integer=true, Column=2, Callback=function(v) S.BOAT_TWEEN_SPEED=v end
-})
-
-tweenSettingsPopup:AddButton("close_tween_settings",{
-    Text="Close", Column=2, Callback=function() tweenSettingsPopup:Hide() end
-})
-
 pvpTab:AddSection("PvP", { Column = 1 })
 
 pvpTab:AddToggle("void_pull", {
@@ -3316,8 +3122,11 @@ end
 
 local TWEEN_STEP_TIME=0.01
 
+TWEEN_STOP_TOKEN=0
+
 function tweenTo(hrp, targetPos, speed, checkFn)
     if not hrp or not targetPos then return end
+    local stopToken=TWEEN_STOP_TOKEN
     local okStart,startPos=pcall(function() return hrp.Position end)
     if not okStart or not startPos then return end
     local rotationCF=nil
@@ -3339,6 +3148,7 @@ function tweenTo(hrp, targetPos, speed, checkFn)
     if moveSpeed<=0 then moveSpeed=320 end
     local duration=distance/moveSpeed; local startTime=os.clock()
     while true do
+        if TWEEN_STOP_TOKEN~=stopToken then return end
         if checkFn and not checkFn() then return end
         local okParent,parent=pcall(function() return hrp.Parent end)
         if not okParent or not parent then return end
@@ -5370,7 +5180,7 @@ task.spawn(function()
                 if closestModel and closestPart then
                     local emberPos=closestPart.Position
                     local targetPos=Vector3.new(emberPos.X,emberPos.Y+3,emberPos.Z)
-                    tweenTo(hrp,targetPos,1200,function()
+                    tweenTo(hrp,targetPos,S.EMBER_SPEED,function()
                         return S.tweenEmber and closestModel.Parent and closestPart.Parent
                     end)
                     hrp.Velocity=Vector3.new(0,0,0)
@@ -6442,9 +6252,11 @@ function masteryTweenTo(hrp,targetPos,lookVector,checkFn)
     local distance=math.sqrt(dx*dx+dy*dy+dz*dz)
     local duration=distance/S.MASTERY_TWEEN_SPEED
     local startTime=os.clock()
+    local stopToken=TWEEN_STOP_TOKEN
     local facingCF=nil
     pcall(function() facingCF=CFrame.lookAt(Vector3.new(0,0,0),masteryLookVector) end)
     while true do
+        if TWEEN_STOP_TOKEN~=stopToken then return end
         if checkFn and not checkFn() then return end
         local alpha=distance<0.1 and 1 or math.min((os.clock()-startTime)/duration,1)
         local newX=startPos.X+dx*alpha
