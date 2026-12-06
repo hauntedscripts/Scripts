@@ -42,6 +42,7 @@ S = {
     rToX            = false,
     rToXThenZ       = false,
     bigHitbox       = false,
+    bigHitboxSize   = 100,
     flameRToC       = false,
     pullEnemies     = false,
     autoKen         = false,
@@ -150,6 +151,7 @@ S = {
 RAID_INSTA_FROM = 4
 
 RAID_INSTA_HEALTH_OFF = nil
+LIGHT_OFF = {}
 do
     local function httpGet(url)
         local ok, body = pcall(function() return game:HttpGet(url) end)
@@ -198,9 +200,29 @@ do
     end
 
     local data = loadOffsets()
-    if data and type(data["Offsets"]) == "table" and type(data["Offsets"]["Humanoid"]) == "table" then
-        local h = data["Offsets"]["Humanoid"]["Health"]
-        if type(h) == "number" and h > 0 then RAID_INSTA_HEALTH_OFF = h end
+    if data and type(data["Offsets"]) == "table" then
+        local offsets = data["Offsets"]
+
+        local function offset(group, key)
+            local g = offsets[group]
+            if type(g) == "table" then
+                local v = g[key]
+                if type(v) == "number" and v > 0 then return v end
+            end
+            return nil
+        end
+
+        local h = offset("Humanoid", "Health")
+        if h then RAID_INSTA_HEALTH_OFF = h end
+
+        LIGHT_OFF.FogStart = offset("Lighting", "FogStart")
+        LIGHT_OFF.FogEnd = offset("Lighting", "FogEnd")
+        LIGHT_OFF.AtmosphereDensity = offset("Atmosphere", "Density")
+        LIGHT_OFF.AtmosphereGlare = offset("Atmosphere", "Glare")
+        LIGHT_OFF.AtmosphereHaze = offset("Atmosphere", "Haze")
+        LIGHT_OFF.EffectEnabled = offset("BloomEffect", "Enabled")
+        LIGHT_OFF.BasePartPrimitive = offset("BasePart", "Primitive")
+        LIGHT_OFF.PrimitiveSize = offset("Primitive", "Size")
     end
 end
 
@@ -1909,10 +1931,102 @@ miscTab:AddToggle("flower_esp", {
 miscTab:AddSection("Combat", { Column = 1 })
 
 miscTab:AddToggle("big_hitbox", {
-    Text="Big Hitbox", Description="Expands enemy HumanoidRootPart size for easier hits",
+    Text="Big Hitbox", Description="Expands every enemy Head so hits connect from further away",
     Default=false, Column=1,
     Callback=function(v) S.bigHitbox=v; notify(v and "Big Hitbox ON!" or "Big Hitbox OFF!","laced.club",2) end
 })
+
+miscTab:AddSlider("big_hitbox_size", {
+    Text="Hitbox Size", Description="Size written to the enemy Head while Big Hitbox is on",
+    Min=10, Max=200, Step=5, Default=100, Column=1,
+    Callback=function(v) S.bigHitboxSize=math.max(10,tonumber(v) or 100) end
+})
+
+BIG_HITBOX_ORIGINALS={}
+
+function bigHitboxRestoreAll()
+    for _,original in pairs(BIG_HITBOX_ORIGINALS) do
+        local part=original.part
+        pcall(function()
+            if part and part.Parent then
+                part.Size=original.size
+                if original.collide~=nil then part.CanCollide=original.collide end
+            end
+        end)
+        local okAddr,address=pcall(function() return part.Address end)
+        if okAddr and type(address)=="number" and address>4096 and original.size then
+            bigHitboxWriteSize(address,original.size)
+        end
+    end
+    BIG_HITBOX_ORIGINALS={}
+end
+
+function bigHitboxWriteSize(address,size)
+    if not LIGHT_OFF.BasePartPrimitive or not LIGHT_OFF.PrimitiveSize or not size then return end
+    if type(address)~="number" or address<=4096 then return end
+    local okPrim,primitive=pcall(memory_read,"uintptr_t",address+LIGHT_OFF.BasePartPrimitive)
+    if not okPrim or type(primitive)~="number" then return end
+    if primitive<=65536 or primitive>=0x7FFFFFFFFFFF then return end
+    local sizeAddr=primitive+LIGHT_OFF.PrimitiveSize
+    local okX,x=pcall(memory_read,"float",sizeAddr)
+    local okY,y=pcall(memory_read,"float",sizeAddr+4)
+    local okZ,z=pcall(memory_read,"float",sizeAddr+8)
+    if not okX or not okY or not okZ then return end
+    if type(x)~="number" or type(y)~="number" or type(z)~="number" then return end
+    if x<=0 or y<=0 or z<=0 or x>100000 or y>100000 or z>100000 then return end
+    pcall(memory_write,"float",sizeAddr,size)
+    pcall(memory_write,"float",sizeAddr+4,size)
+    pcall(memory_write,"float",sizeAddr+8,size)
+end
+
+function bigHitboxApply(model)
+    local part=model:FindFirstChild("Head") or model:FindFirstChild("HumanoidRootPart")
+    if not part then return end
+    local okAddr,address=pcall(function() return part.Address end)
+    if not okAddr or type(address)~="number" or address<=4096 then return end
+    if not BIG_HITBOX_ORIGINALS[address] then
+        local ok,size=pcall(function() return part.Size end)
+        if not ok or not size then return end
+        local okCollide,collide=pcall(function() return part.CanCollide end)
+        BIG_HITBOX_ORIGINALS[address]={part=part,size=size,collide=okCollide and collide or nil}
+    end
+    local size=S.bigHitboxSize or 100
+    local okCurrent,current=pcall(function() return part.Size end)
+    if not (okCurrent and current and current.X==size and current.Y==size and current.Z==size) then
+        pcall(function()
+            part.Size=Vector3.new(size,size,size)
+            part.CanCollide=false
+        end)
+    end
+    bigHitboxWriteSize(address,size)
+end
+
+task.spawn(function()
+    while true do
+        if S.bigHitbox then
+            local enemies=game.Workspace:FindFirstChild("Enemies")
+            if enemies then
+                local ok,list=pcall(function() return enemies:GetChildren() end)
+                if ok and list then
+                    for _,model in ipairs(list) do
+                        local okModel,isModel=pcall(function() return model:IsA("Model") end)
+                        if okModel and isModel then
+                            local hum=model:FindFirstChildOfClass("Humanoid")
+                            if hum then
+                                local okHp,hp=pcall(function() return hum.Health end)
+                                if okHp and type(hp)=="number" and hp>0 then bigHitboxApply(model) end
+                            end
+                        end
+                    end
+                end
+            end
+            task.wait(0.25)
+        else
+            if next(BIG_HITBOX_ORIGINALS) then bigHitboxRestoreAll() end
+            task.wait(0.5)
+        end
+    end
+end)
 
 miscTab:AddToggle("pull_enemies", {
     Text="Pull Enemies", Description="Pulls all enemies to one point under you",
@@ -1996,24 +2110,25 @@ miscTab:AddToggle("teleport_kitsune", {
 miscTab:AddSection("Sea", { Column = 2 })
 
 local clearSeaWeatherEnabled=false
-local clearSeaWeatherRunning=false
-local clearSeaWeatherMemorySeen={}
+local clearSeaWeatherLastApply=0
+local clearSeaWeatherWarned=false
+local CLEAR_WEATHER_INTERVAL=3
 
 local function clearSeaWeather()
     local lighting=game:GetService("Lighting")
+    local offsets=LIGHT_OFF or {}
 
-    local function memoryWriteOnce(kind,object,offset,value,key)
-        if not object then return end
+    local function memoryWrite(kind,object,offset,value)
+        if not object or type(offset)~="number" then return end
         local ok,address=pcall(function() return object.Address end)
         if not ok or type(address)~="number" or address<=4096 then return end
-        local memoryKey=tostring(address)..":"..tostring(offset)..":"..tostring(key or kind)
-        if clearSeaWeatherMemorySeen[memoryKey] then return end
-        clearSeaWeatherMemorySeen[memoryKey]=true
-        pcall(function() memory_write(kind,address+offset,value) end)
+        local readOk,current=pcall(memory_read,kind,address+offset)
+        if readOk and current==value then return end
+        pcall(memory_write,kind,address+offset,value)
     end
 
-    memoryWriteOnce("float",lighting,0x114,100000,"FogEnd")
-    memoryWriteOnce("float",lighting,0x118,0,"FogStart")
+    memoryWrite("float",lighting,offsets.FogEnd,100000)
+    memoryWrite("float",lighting,offsets.FogStart,0)
 
     pcall(function() lighting.BaseAtmosphere:Destroy() end)
 
@@ -2024,7 +2139,10 @@ local function clearSeaWeather()
         end
     end
 
-    pcall(function() lighting.FogEnd=100000 end)
+    pcall(function()
+        lighting.FogEnd=100000
+        lighting.FogStart=0
+    end)
 
     local ok,children=pcall(function() return lighting:GetChildren() end)
     if ok and children then
@@ -2033,9 +2151,9 @@ local function clearSeaWeather()
             pcall(function() className=object.ClassName end)
 
             if className=="Atmosphere" then
-                memoryWriteOnce("float",object,0xb8,0,"Density")
-                memoryWriteOnce("float",object,0xbc,0,"Glare")
-                memoryWriteOnce("float",object,0xc0,0,"Haze")
+                memoryWrite("float",object,offsets.AtmosphereDensity,0)
+                memoryWrite("float",object,offsets.AtmosphereGlare,0)
+                memoryWrite("float",object,offsets.AtmosphereHaze,0)
                 pcall(function()
                     object.Density=0
                     object.Glare=0
@@ -2044,7 +2162,7 @@ local function clearSeaWeather()
             elseif className=="BloomEffect" or className=="BlurEffect"
                 or className=="ColorCorrectionEffect" or className=="ColorGradingEffect"
                 or className=="DepthOfFieldEffect" or className=="SunRaysEffect" then
-                memoryWriteOnce("byte",object,0x98,0,"Enabled")
+                memoryWrite("byte",object,offsets.EffectEnabled,0)
                 pcall(function() object.Enabled=false end)
             end
         end
@@ -2053,27 +2171,31 @@ end
 
 miscTab:AddToggle("clear_sea_weather",{
     Text="Clear Sea Weather",
-    Description="Removes Sea Terror fog and weather effects locally",
+    Description="Removes Sea Terror fog and weather effects locally (re-applies every 3s)",
     Default=false,
     Column=2,
     Callback=function(value)
         clearSeaWeatherEnabled=value
-        if value then
-            clearSeaWeather()
-            if not clearSeaWeatherRunning then
-                clearSeaWeatherRunning=true
-                task.spawn(function()
-                    while clearSeaWeatherEnabled do
-                        clearSeaWeather()
-                        task.wait(0.5)
-                    end
-                    clearSeaWeatherRunning=false
-                end)
-            end
-        end
+        clearSeaWeatherWarned=false
+        clearSeaWeatherLastApply=os.clock()
+        if value then pcall(clearSeaWeather) end
         notify(value and "Sea Weather Clear ON!" or "Sea Weather Clear OFF!","laced.club",2)
     end
 })
+
+task.spawn(function()
+    while true do
+        if clearSeaWeatherEnabled and os.clock()-clearSeaWeatherLastApply>=CLEAR_WEATHER_INTERVAL then
+            clearSeaWeatherLastApply=os.clock()
+            local ok,err=pcall(clearSeaWeather)
+            if not ok and not clearSeaWeatherWarned then
+                clearSeaWeatherWarned=true
+                warn("[ClearWeather] "..tostring(err))
+            end
+        end
+        task.wait(0.1)
+    end
+end)
 
 local boatSeatOptions={"No boats found"}
 local boatSeatByLabel={}
@@ -3679,34 +3801,6 @@ function farmAttack(hrp, checkFn, enemyName, useTween, maxDistance, attackFn, at
         end
     end
     if not nearest then return end
-    task.spawn(function()
-        local expandedHead=nearest:FindFirstChild("Head")
-        local originalSize=nil
-        local originalCanCollide=nil
-        if expandedHead then
-            pcall(function()
-                originalSize=expandedHead.Size
-                originalCanCollide=expandedHead.CanCollide
-            end)
-        end
-        while checkFn() and isAlive(nearest) do
-            if not S.remoteMode then
-                local size=S.bigHitbox and 200 or 50
-                expandedHead=nearest:FindFirstChild("Head") or expandedHead
-                if expandedHead then
-                    expandedHead.Size=Vector3.new(size,size,size)
-                    expandedHead.CanCollide=false
-                end
-            end
-            task.wait()
-        end
-        if expandedHead and expandedHead.Parent and originalSize then
-            pcall(function()
-                expandedHead.Size=originalSize
-                if originalCanCollide~=nil then expandedHead.CanCollide=originalCanCollide end
-            end)
-        end
-    end)
     local lastClick=0
     local hitDelay=attackDelay or 0.06
     local reachedNpc=false
@@ -3742,15 +3836,51 @@ local _remoteNet        = nil
 local _remoteRegAtk     = nil
 local _remoteRegHit     = nil
 local _lastRemoteFire   = 0
+local LIVE_HIT_ID        = nil
+local _hitIdCaptureReady = false
+local _hitIdCaptureBusy  = false
+
+local function installHitIdCapture(remote)
+    remote = remote or _remoteRegHit
+    if _hitIdCaptureReady or not remote then return end
+    local okOld, oldFire = pcall(function() return remote.FireServer end)
+    if not okOld or type(oldFire) ~= "function" then return end
+    local okWrap = pcall(function()
+        remote.FireServer = function(self, ...)
+            if not _hitIdCaptureBusy then
+                local args = {...}
+                local id = args[4]
+                if id == nil and #args == 1 and type(args[1]) == "string" then id = args[1] end
+                if id ~= nil and (type(id) == "string" or type(id) == "number") then
+                    LIVE_HIT_ID = id
+                end
+            end
+            local okCall = pcall(oldFire, self, ...)
+            if not okCall then
+                pcall(function() remote.FireServer = oldFire end)
+                _hitIdCaptureReady = false
+            end
+        end
+    end)
+    if okWrap then _hitIdCaptureReady = true end
+end
+
+local function remoteHitId()
+    return LIVE_HIT_ID or REMOTE_SESSION_ID
+end
 
 local function ensureRemotes()
-    if _remoteRegAtk and _remoteRegHit then return true end
+    if _remoteRegAtk and _remoteRegHit then
+        installHitIdCapture()
+        return true
+    end
     local net = game:GetService("ReplicatedStorage"):FindFirstChild("Modules")
     if net then net = net:FindFirstChild("Net") end
     if not net then return false end
     _remoteNet    = net
     _remoteRegAtk = net:FindFirstChild("RE/RegisterAttack")
     _remoteRegHit = net:FindFirstChild("RE/RegisterHit")
+    installHitIdCapture()
     return _remoteRegAtk ~= nil and _remoteRegHit ~= nil
 end
 
@@ -3798,7 +3928,9 @@ function remoteAttack()
     if #hitTable == 0 then return end
     pcall(function() _remoteRegAtk:FireServer(0.5) end)
     task.wait()
-    pcall(function() _remoteRegHit:FireServer(primaryPart, hitTable, nil, REMOTE_SESSION_ID) end)
+    _hitIdCaptureBusy = true
+    pcall(function() _remoteRegHit:FireServer(primaryPart, hitTable, nil, remoteHitId()) end)
+    _hitIdCaptureBusy = false
     _lastRemoteFire = os.clock()
 end
 
@@ -3940,15 +4072,6 @@ do
                     local targetRoot=dungeonRoot(target)
                     if targetRoot then
                         local useRemote=S.remoteMode
-                        local expandedHead=not useRemote and target:FindFirstChild("Head") or nil
-                        local originalHeadSize=nil
-                        local originalHeadCanCollide=nil
-                        if expandedHead then
-                            pcall(function()
-                                originalHeadSize=expandedHead.Size
-                                originalHeadCanCollide=expandedHead.CanCollide
-                            end)
-                        end
                         local p=targetRoot.Position
                         local ox,oy,oz=getNormalFarmOffsets()
                         local targetPosition=Vector3.new(p.X+ox,p.Y+oy,p.Z+oz)
@@ -3966,13 +4089,6 @@ do
                             ox,oy,oz=getNormalFarmOffsets()
                             targetPosition=Vector3.new(p.X+ox,p.Y+oy,p.Z+oz)
                             hardLockNpcCFrame(root,targetPosition)
-                            if expandedHead then
-                                local size=S.bigHitbox and 200 or 50
-                                pcall(function()
-                                    expandedHead.Size=Vector3.new(size,size,size)
-                                    expandedHead.CanCollide=false
-                                end)
-                            end
 
                             local now=os.clock()
                             local attackDelay=useRemote and 0.05 or 0.06
@@ -3982,12 +4098,6 @@ do
                                 else pcall(mouse1click) end
                             end
                             task.wait()
-                        end
-                        if expandedHead and expandedHead.Parent and originalHeadSize then
-                            pcall(function()
-                                expandedHead.Size=originalHeadSize
-                                if originalHeadCanCollide~=nil then expandedHead.CanCollide=originalHeadCanCollide end
-                            end)
                         end
                     elseif S.dungeonAutoDoor then
                         Dungeon.doorWaypoint=dungeonDoorWaypoint(root.Position)
@@ -4826,15 +4936,6 @@ function afl_farmNpcs()
         local lastClick=0
         local lastRemoteAttack=0
         local reachedNpc=false
-        local targetHead=AFL.selectedNpc:FindFirstChild("Head")
-        local originalHeadSize=nil
-        local originalHeadCanCollide=nil
-        if targetHead then
-            pcall(function()
-                originalHeadSize=targetHead.Size
-                originalHeadCanCollide=targetHead.CanCollide
-            end)
-        end
         while hum and hum.Health>0 and AFL.selectedNpc.Parent and S.autoFarmLevel and not farmPriorityBlocked() do
             if not hrp or not hrp.Parent then break end
             if os.clock()-fightStart>50 then pressNevermind(); AFL.selectedNpc=nil; break end
@@ -4845,8 +4946,6 @@ function afl_farmNpcs()
             local okPlayer,playerPos=pcall(function() return playerHrp.Position end)
             if not okEnemy or not okPlayer or not enemyPos or not playerPos then break end
             if not enemyPos.X or not enemyPos.Y or not enemyPos.Z or not playerPos.X or not playerPos.Y or not playerPos.Z then break end
-
-            local head=AFL.selectedNpc:FindFirstChild("Head") or targetHead
 
             if S.remoteMode then
 
@@ -4868,11 +4967,6 @@ function afl_farmNpcs()
                 wait()
             else
 
-                if head then
-                    local size=S.bigHitbox and 200 or 50
-                    head.Size=Vector3.new(size,size,size)
-                    head.CanCollide=false
-                end
                 local hasSanguine=false
                 local backpack=LocalPlayer:FindFirstChild("Backpack")
                 if backpack and backpack:FindFirstChild("Sanguine Art") then hasSanguine=true end
@@ -4900,12 +4994,6 @@ function afl_farmNpcs()
             end
             hrp=AFL.selectedNpc:FindFirstChild("HumanoidRootPart")
             hum=AFL.selectedNpc:FindFirstChildOfClass("Humanoid")
-        end
-        if targetHead and targetHead.Parent and originalHeadSize then
-            pcall(function()
-                targetHead.Size=originalHeadSize
-                if originalHeadCanCollide~=nil then targetHead.CanCollide=originalHeadCanCollide end
-            end)
         end
         if hum and hum.Health<=0 then kills=kills+1; AFL.selectedNpc=nil end
     end
@@ -5750,12 +5838,16 @@ do
     }
 
     local function aura_ensureRemotes()
-        if aura.regAtk and aura.regHit then return true end
+        if aura.regAtk and aura.regHit then
+            installHitIdCapture(aura.regHit)
+            return true
+        end
         local net = game:GetService("ReplicatedStorage"):FindFirstChild("Modules")
         if net then net = net:FindFirstChild("Net") end
         if not net then return false end
         aura.regAtk = net:FindFirstChild("RE/RegisterAttack")
         aura.regHit = net:FindFirstChild("RE/RegisterHit")
+        installHitIdCapture(aura.regHit)
         return aura.regAtk ~= nil and aura.regHit ~= nil
     end
 
@@ -5842,7 +5934,9 @@ do
         if #hitTable == 0 then return end
         pcall(function() aura.regAtk:FireServer(0.5) end)
         task.wait()
-        pcall(function() aura.regHit:FireServer(primary, hitTable, nil, aura.sessionId) end)
+        _hitIdCaptureBusy = true
+        pcall(function() aura.regHit:FireServer(primary, hitTable, nil, remoteHitId()) end)
+        _hitIdCaptureBusy = false
     end
 
     mainTab:AddSection("NPC Aura", { Column = 1 })
@@ -5948,12 +6042,16 @@ do
     local regAtk, regHit = nil, nil
 
     local function pvp_ensureRemotes()
-        if regAtk and regHit then return true end
+        if regAtk and regHit then
+            installHitIdCapture(regHit)
+            return true
+        end
         local net = game:GetService("ReplicatedStorage"):FindFirstChild("Modules")
         if net then net = net:FindFirstChild("Net") end
         if not net then return false end
         regAtk = net:FindFirstChild("RE/RegisterAttack")
         regHit = net:FindFirstChild("RE/RegisterHit")
+        installHitIdCapture(regHit)
         return regAtk ~= nil and regHit ~= nil
     end
 
@@ -5994,7 +6092,9 @@ do
         if not part then return end
         pcall(function() regAtk:FireServer(0.5) end)
         task.wait()
-        pcall(function() regHit:FireServer(part, {}, nil, sessionId) end)
+        _hitIdCaptureBusy = true
+        pcall(function() regHit:FireServer(part, {}, nil, remoteHitId()) end)
+        _hitIdCaptureBusy = false
     end
 
     task.spawn(function()
@@ -6018,7 +6118,7 @@ do
     local FishConfig = {
         CastTarget     = 0.96,
         WaitBeforeReel = 0.2,
-        DeadZone       = 0.35,
+        DeadZone       = 1,
         BiteTimeout    = 20,
         ResetDelay     = 2,
     }
@@ -6081,11 +6181,8 @@ do
         local ui=PlayerGui:FindFirstChild("Fishing_Reeling"); if not ui then return nil end
         local mini=ui:FindFirstChild("Minigame") or ui:FindFirstChild("MiniGame"); if not mini then return nil end
         local con=mini:FindFirstChild("Container"); if not con then return nil end
-        local treasure=con:FindFirstChild("Treasure")
-        local treasureIcon=treasure and (treasure:FindFirstChild("UnopenedIcon") or treasure:FindFirstChild("OpenedIcon")) or nil
         return {
             Fish=con:FindFirstChild("Fish"),
-            Treasure=treasureIcon,
             Zone=con:FindFirstChild("ReelZone") or con:FindFirstChild("Zone")
         }
     end
@@ -6128,7 +6225,7 @@ do
 
     local function fish_isZoneLeft(ui)
         if not ui then return false end
-        local fish=fish_getCenter(ui.Treasure or ui.Fish); local zone=fish_getCenter(ui.Zone)
+        local fish=fish_getCenter(ui.Fish); local zone=fish_getCenter(ui.Zone)
         if fish==0 or zone==0 then return false end
         return zone < fish - FishConfig.DeadZone
     end
@@ -6137,7 +6234,7 @@ do
         FishState.WaitStart=0
         local ending=false; local endTimer=0; local wasOpen=false
         while FishState.Running do
-            task.wait(0.05)
+            task.wait(FishState.ReelingStarted and 0.01 or 0.05)
             if farmPriorityBlocked() then
                 fish_release()
                 FishState.CastComplete=false
@@ -6404,7 +6501,9 @@ function masteryAttackTargets(targets)
     if #hitTable==0 or not primary then return end
     pcall(function() _remoteRegAtk:FireServer(0.5) end)
     task.wait()
-    pcall(function() _remoteRegHit:FireServer(primary,hitTable,nil,REMOTE_SESSION_ID) end)
+    _hitIdCaptureBusy = true
+    pcall(function() _remoteRegHit:FireServer(primary,hitTable,nil,remoteHitId()) end)
+    _hitIdCaptureBusy = false
     masteryLastRemoteFired=os.clock()
 end
 
@@ -7207,5 +7306,27 @@ task.spawn(function()
         task.wait(0.5)
     end
 end)
+
+do
+    local function eliteNotify(message)
+        local okGlobal, realNotify = pcall(function() return _G.notify end)
+        if okGlobal and type(realNotify) == "function" then
+            pcall(realNotify, message, "laced.club", 3)
+        else
+            pcall(warn, "[laced.club] " .. tostring(message))
+        end
+    end
+
+    otherTab:AddSection("Elite Hunter", { Column = 2 })
+    otherTab:AddButton("elite_claim", {
+        Text = "Claim Elite Hunter",
+        Description = "Claims the Elite Hunter reward",
+        Column = 2,
+        Callback = function()
+            pcall(function() invokeEnhancedComm("EliteHunter") end)
+            eliteNotify("Elite Hunter claimed")
+        end,
+    })
+end
 
 while true do task.wait(1) end
