@@ -154,78 +154,76 @@ RAID_INSTA_FROM = 4
 
 RAID_INSTA_HEALTH_OFF = nil
 LIGHT_OFF = {}
+OFFSETS_INFO = { source = "heliynn", version = "?", dumped = "?", mode = "none" }
+
 do
-    local function httpGet(url)
-        local ok, body = pcall(function() return game:HttpGet(url) end)
-        if ok and type(body) == "string" and #body > 0 then return body end
-        return nil
-    end
+    -- Values of the fields this script touches, compiled in as the offline
+    -- fallback for https://heliynn.github.io/offsets.json
+    -- (version-70bb79661b974de9, dumped 21:25 08/12/2026).
+    local EMBEDDED_OFFSETS = {
+        version = "version-70bb79661b974de9",
+        dumped  = "21:25 08/12/2026",
+        offsets = {
+            Humanoid    = { Health = 388 },
+            Lighting    = { FogStart = 284, FogEnd = 280 },
+            Atmosphere  = { Density = 184, Glare = 188, Haze = 192 },
+            BloomEffect = { Enabled = 152 },
+            BasePart    = { Primitive = 376 },
+            Primitive   = { Size = 452 },
+        },
+    }
 
-    local function readCache(name)
-        local ok, data = pcall(readfile, name)
-        if ok and type(data) == "string" then return data end
-        return nil
-    end
+    local function fetchOffsets()
+        local ok, body = pcall(function()
+            return game:HttpGet("https://heliynn.github.io/offsets.json")
+        end)
+        if not ok or type(body) ~= "string" or #body == 0 then return nil end
 
-    local function writeCache(name, data)
-        pcall(writefile, name, data)
-    end
-
-    local function loadOffsets()
-        local ver = httpGet("https://offsets.imtheo.lol/roblox/version")
-        if ver then ver = ver:gsub("%s+$", "") end
-
-        local body
-        if ver then
-            if readCache("matcha_offsets.version") == ver then
-                body = readCache("matcha_offsets.json")
-            end
-        else
-            body = readCache("matcha_offsets.json")
-        end
-
-        if not body then
-            body = httpGet("https://offsets.imtheo.lol/offsets.json")
-            if body and ver then
-                writeCache("matcha_offsets.json", body)
-                writeCache("matcha_offsets.version", ver)
-            end
-        end
-
-        if not body then return nil end
-
-        local ok, data = pcall(function()
+        local okDecode, data = pcall(function()
             return game:GetService("HttpService"):JSONDecode(body)
         end)
-        if ok and type(data) == "table" then return data end
+        if okDecode and type(data) == "table" and type(data["Offsets"]) == "table" then
+            return data
+        end
         return nil
     end
 
-    local data = loadOffsets()
-    if data and type(data["Offsets"]) == "table" then
-        local offsets = data["Offsets"]
+    local data = fetchOffsets()
+    local offsets
 
-        local function offset(group, key)
-            local g = offsets[group]
-            if type(g) == "table" then
-                local v = g[key]
-                if type(v) == "number" and v > 0 then return v end
-            end
-            return nil
-        end
-
-        local h = offset("Humanoid", "Health")
-        if h then RAID_INSTA_HEALTH_OFF = h end
-
-        LIGHT_OFF.FogStart = offset("Lighting", "FogStart")
-        LIGHT_OFF.FogEnd = offset("Lighting", "FogEnd")
-        LIGHT_OFF.AtmosphereDensity = offset("Atmosphere", "Density")
-        LIGHT_OFF.AtmosphereGlare = offset("Atmosphere", "Glare")
-        LIGHT_OFF.AtmosphereHaze = offset("Atmosphere", "Haze")
-        LIGHT_OFF.EffectEnabled = offset("BloomEffect", "Enabled")
-        LIGHT_OFF.BasePartPrimitive = offset("BasePart", "Primitive")
-        LIGHT_OFF.PrimitiveSize = offset("Primitive", "Size")
+    if data then
+        offsets = data["Offsets"]
+        OFFSETS_INFO.mode    = "live"
+        OFFSETS_INFO.version = tostring(data["Roblox Version"] or "?")
+        OFFSETS_INFO.dumped  = tostring(data["Dumped At"] or "?")
+    else
+        offsets = EMBEDDED_OFFSETS.offsets
+        OFFSETS_INFO.mode    = "embedded"
+        OFFSETS_INFO.version = EMBEDDED_OFFSETS.version
+        OFFSETS_INFO.dumped  = EMBEDDED_OFFSETS.dumped
+        warn("[offsets] heliynn unreachable, using embedded snapshot " .. EMBEDDED_OFFSETS.version)
     end
+
+    local function offset(group, key)
+        local g = offsets[group]
+        if type(g) == "table" then
+            local v = g[key]
+            if type(v) == "number" and v > 0 then return v end
+        end
+        return nil
+    end
+
+    local h = offset("Humanoid", "Health")
+    if h then RAID_INSTA_HEALTH_OFF = h end
+
+    LIGHT_OFF.FogStart = offset("Lighting", "FogStart")
+    LIGHT_OFF.FogEnd = offset("Lighting", "FogEnd")
+    LIGHT_OFF.AtmosphereDensity = offset("Atmosphere", "Density")
+    LIGHT_OFF.AtmosphereGlare = offset("Atmosphere", "Glare")
+    LIGHT_OFF.AtmosphereHaze = offset("Atmosphere", "Haze")
+    LIGHT_OFF.EffectEnabled = offset("BloomEffect", "Enabled")
+    LIGHT_OFF.BasePartPrimitive = offset("BasePart", "Primitive")
+    LIGHT_OFF.PrimitiveSize = offset("Primitive", "Size")
 end
 
 local flySeat=nil
