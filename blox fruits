@@ -819,7 +819,10 @@ do
         function Adapter:CreateWindow(info)
             info = info or {}
             local accent = info.Theme and info.Theme.Colors and info.Theme.Colors.Accent
-            if accent then self.Raw.AccentColor = accent end
+            if accent then
+                self.Raw.AccentColor = accent
+                self.Raw.StaticAccentColor = accent
+            end
             if info.ConfigFile or info.SettingsFile then
                 self.Raw.SettingsFile = (info.ConfigFile or info.SettingsFile) .. ".ui.json"
             end
@@ -1033,7 +1036,7 @@ Window = Library:CreateWindow({
     BuiltInIndicatorToggle = false,
     Width = 540,
     Height = 570,
-    Theme = { Colors = { Accent = Color3.fromRGB(255,111,0) } }
+    Theme = { Colors = { Accent = Color3.fromRGB(255, 0, 0) } }
 })
 
 local mainTab=Window:AddTab("Main")
