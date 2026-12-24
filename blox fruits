@@ -1112,7 +1112,7 @@ do
         return closestModel,closestRoot
     end
 
-    local FruitM1Settings={enabled=false,targetPlayers=true,range=100,attackNumber=1,delay=0.10,toolName=nil}
+    local FruitM1Settings={enabled=false,targetPlayers=true,range=100,attackNumber=1,delay=0.10,toolName=nil,venomHold=true}
 
     local function fruitIsFruitTool(tool)
         if not tool then return false end
@@ -1198,6 +1198,16 @@ do
         return okFire
     end
 
+    local function fruitM1VenomFire(tool,position,attackNumber)
+        if not tool or not position then return false end
+        local okRemote,remote=pcall(function() return tool:FindFirstChild("LeftClickRemote") end)
+        if not okRemote or not remote then return false end
+        local okHold=pcall(function() remote:FireServer("Hold",attackNumber) end)
+        if not okHold then return false end
+        local okRelease=pcall(function() remote:FireServer("Release",position) end)
+        return okRelease
+    end
+
     misc2Tab:AddSection("Fruit M1 Aura",{Column=2})
     misc2Tab:AddToggle("fruit_m1_aura",{
         Text="Fruit M1 Aura",
@@ -1207,6 +1217,12 @@ do
             FruitM1Settings.enabled=value
             notify(value and "Fruit M1 Aura ON!" or "Fruit M1 Aura OFF!","laced.club",2)
         end
+    })
+    misc2Tab:AddToggle("fruit_m1_venom_hold",{
+        Text="Venom-Venom Hold/Release",
+        Description="If Venom-Venom is owned, Fruit M1 Aura fires its LeftClickRemote with Hold (Attack Number) and Release aimed at the target NPC",
+        Default=true,Column=2,
+        Callback=function(value) FruitM1Settings.venomHold=value end
     })
     misc2Tab:AddToggle("fruit_m1_target_players",{
         Text="Target Players",Description="Include players in the closest-target search",
@@ -1246,13 +1262,24 @@ do
                     local includePlayers=FruitM1Settings.targetPlayers and not fruitMode
                     local targetModel,targetRoot=combatFindClosestTarget(playerRoot,FruitM1Settings.range,includePlayers)
                     if targetModel and targetRoot then
-                        local tool,character=fruitGetOwnedTool(FruitM1Settings.toolName)
+                        local tool,character
+                        if FruitM1Settings.venomHold then
+                            tool,character=fruitGetOwnedTool("Venom-Venom")
+                            if not (tool and tool.Name=="Venom-Venom") then tool=nil end
+                        end
+                        if not tool then
+                            tool,character=fruitGetOwnedTool(FruitM1Settings.toolName)
+                        end
                         if tool then
                             FruitM1Settings.toolName=tool.Name
                             tool=fruitEquipTool(tool,character)
                             if tool then
-                                local direction=combatDirectionTo(playerRoot.Position,targetRoot.Position)
-                                fruitM1Fire(tool,direction,FruitM1Settings.attackNumber)
+                                if FruitM1Settings.venomHold and tool.Name=="Venom-Venom" then
+                                    fruitM1VenomFire(tool,targetRoot.Position,FruitM1Settings.attackNumber)
+                                else
+                                    local direction=combatDirectionTo(playerRoot.Position,targetRoot.Position)
+                                    fruitM1Fire(tool,direction,FruitM1Settings.attackNumber)
+                                end
                                 lastShot=now
                             end
                         else
